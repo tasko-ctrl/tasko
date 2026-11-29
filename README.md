@@ -16,6 +16,8 @@ mandatory e-mail verification (6-digit code via Brevo) and optional Twilio phone
 - Sign-up requires a 6-digit code e-mailed through Brevo (no account exists until it is entered)
 - Optional SMS phone verification through Twilio Verify
 - Downloadable product documentation, linked from the app and landing page
+- Free vs **Flow** plan: tasks, AI proofs and approvals are always free; Flow unlocks
+  daily routines, employee permissions and team chat
 
 ## Product documentation
 
@@ -27,6 +29,35 @@ download at `/documentation`. It is linked from:
 - the landing page navigation and footer.
 
 Edit the `.docx` in place and redeploy; no code changes are needed.
+
+## Flow plan
+
+Every new workspace starts on the **Free** plan. Free keeps tasks, AI proof checks,
+employee approvals and activity logs fully working. Three features are Flow-only:
+
+- Set daily routines (creating/deleting them; employees can still tick existing ones)
+- Employee permissions (changing stances/permissions; approvals still work on Free)
+- Team chat
+
+Flow is bought by the CEO from the **Flow** page. Pricing:
+
+| Mode | Price |
+| --- | --- |
+| Per person | ₹199 / person / month (the CEO is counted as a person) |
+| Whole company, 2-10 | ₹499 / month |
+| Whole company, 10-50 | ₹699 / month |
+| Whole company, 50-100 | ₹899 / month |
+| Whole company, 100-200 | ₹1,099 / month |
+| Whole company, 200+ | ₹1,599 / month |
+
+A confirmed plan runs for 30 days. Employees can press **Request CEO to pay for Flow**;
+the request appears on the CEO's Flow page and is closed automatically when Flow is bought.
+
+Payments are deliberately provider-agnostic. `FLOW_PAYMENT_PROVIDER=mock` (the default)
+uses a local test checkout: no gateway SDK, no credentials and no card is charged. To plug
+in a real provider later, create its order inside `create_flow_checkout()`, return its
+checkout link to the browser, and have its signed webhook call `activate_flow_plan(...)`.
+Gating on the backend returns HTTP `402` with `{"code": "flow_required", ...}`.
 
 ## Run locally
 
@@ -68,7 +99,7 @@ Environment variables are documented in `.env.example`. Do not commit `.env`.
 
 | Path | Contents |
 | --- | --- |
-| `$DATA_DIR/tasko.db` | users, tasks, routines, chat, history |
+| `$DATA_DIR/tasko.db` | users, tasks, routines, chat, history, Flow plans/requests/checkouts |
 | `$DATA_DIR/secret.key` | auto-generated JWT signing key (if `SECRET_KEY` is unset) |
 | `$DATA_DIR/proofs/` | proof images kept for human review |
 
@@ -88,9 +119,14 @@ Back up the whole `DATA_DIR` volume. SQLite runs in WAL mode; copy the `.db`,
 | POST | `/api/tasks/verify-proof` | upload an image for AI verification |
 | GET | `/api/tasks/proof/<id>` | fetch a stored proof image |
 | POST | `/api/tasks/update-status` | manual Kanban override |
-| POST | `/api/routines`, `/api/routines/complete`, `/api/routines/delete` | routines |
-| GET/POST | `/api/chat` | read (`?after=<id>`) or send messages |
-| POST | `/api/admin/approve-user`, `/api/admin/update-employee`, `/api/admin/kick-employee` | people |
+| POST | `/api/routines`, `/api/routines/complete`, `/api/routines/delete` | routines (create/delete need Flow) |
+| GET/POST | `/api/chat` | read (`?after=<id>`) or send messages (Flow) |
+| POST | `/api/admin/approve-user`, `/api/admin/update-employee`, `/api/admin/kick-employee` | people (permission edits need Flow) |
+| GET | `/api/flow/status` | current plan, pricing and the caller's request state |
+| POST | `/api/flow/request` | employee asks the CEO to buy Flow |
+| GET / POST | `/api/flow/requests`, `/api/flow/requests/resolve` | CEO's request inbox |
+| POST | `/api/flow/checkout` | create a provider-agnostic checkout (CEO) |
+| POST | `/api/flow/confirm` | mock confirmation; activates Flow (CEO) |
 | GET/POST | `/api/phone/*` | Twilio Verify flow (admin endpoints require approval) |
 
 ## Tests

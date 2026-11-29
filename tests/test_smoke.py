@@ -79,6 +79,19 @@ def auth(token):
     return {"Authorization": f"Bearer {token}"}
 
 
+def enable_flow(client, token, billing_mode="company", headcount_tier="2-10"):
+    """Run the mock checkout to activate Flow for a workspace."""
+    started = client.post("/api/flow/checkout", headers=auth(token), json={
+        "billing_mode": billing_mode,
+        "headcount_tier": headcount_tier,
+    })
+    assert started.status_code == 200, started.get_json()
+    checkout_id = started.get_json()["checkout"]["checkout_id"]
+    confirmed = client.post("/api/flow/confirm", headers=auth(token), json={"checkout_id": checkout_id})
+    assert confirmed.status_code == 200, confirmed.get_json()
+    return confirmed.get_json()
+
+
 def test_healthz(client):
     response = client.get("/healthz")
     assert response.status_code == 200
@@ -187,6 +200,7 @@ def test_tenant_isolation_and_login_rules(client):
 def test_role_editing_permissions(client):
     ceo = signup(client, "Fay", "fay@roles.test", company_name="Roles")
     company_id = str(ceo["user"]["company_id"])
+    enable_flow(client, ceo["token"])
 
     signup(client, "Gus", "gus@roles.test", role="Employee", company_id=company_id)
     client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
@@ -239,6 +253,7 @@ def test_proof_endpoint_requires_a_stored_image(client):
 
 def test_routines_complete_and_delete(client):
     ceo = signup(client, "Ivy", "ivy@routines.test", company_name="Routines")
+    enable_flow(client, ceo["token"])
     created = client.post("/api/routines", headers=auth(ceo["token"]), json={
         "title": "Morning check", "assigned_to": "Ivy",
     })
@@ -263,6 +278,7 @@ def test_routines_complete_and_delete(client):
 
 def test_chat_incremental_polling(client):
     ceo = signup(client, "Jo", "jo@chat.test", company_name="Chat")
+    enable_flow(client, ceo["token"])
     headers = auth(ceo["token"])
 
     assert client.get("/api/chat", headers=headers).get_json()["messages"] == []
@@ -607,3 +623,171 @@ def test_google_and_apple_sign_in_are_gone(client):
         assert leftover not in page, leftover
     csp = client.get("/app").headers["Content-Security-Policy"]
     assert "google" not in csp and "apple" not in csp
+
+
+# ---------------------------------------------------------------------------
+# Flow plan
+# ---------------------------------------------------------------------------
+def _workspace_with_employee(client, suffix):
+    ceo = signup(client, f"FlowBoss{suffix}", f"flowboss{suffix}@flow.test", company_name=f"Flow {suffix}")
+    company_id = str(ceo["user"]["company_id"])
+    employee = signup(client, f"FlowWorker{suffix}", f"flowworker{suffix}@flow.test",
+                      role="Employee", company_id=company_id)
+    approved = client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": f"flowworker{suffix}@flow.test", "stance": "Ops", "permissions": [],
+    })
+    assert approved.status_code == 200
+    return ceo, employee, company_id
+
+
+def test_free_plan_blocks_flow_features_but_core_work_still_works(client):
+    ceo, employee, company_id = _workspace_with_employee(client, "Free")
+    headers = auth(ceo["token"])
+
+    routine = client.post("/api/routines", headers=headers, json={
+        "title": "Morning check", "assigned_to": "FlowBossFree",
+    })
+    assert routine.status_code == 402
+    body = routine.get_json()
+    assert body["code"] == "flow_required"
+    assert body["feature"] == "daily_routines"
+    assert body["upgrade"] is True
+    assert "Flow" in body["error"]
+
+    assert client.get("/api/chat", headers=headers).status_code == 402
+    assert client.post("/api/chat", headers=headers, json={"text": "hi"}).status_code == 402
+
+    perms = client.post("/api/admin/update-employee", headers=headers, json={
+        "email": "flowworkerfree@flow.test", "stance": "Ops", "permissions": ["assign_tasks"],
+    })
+    assert perms.status_code == 402
+    assert perms.get_json()["feature"] == "employee_permissions"
+
+    # Core features keep working on the free plan.
+    task = client.post("/api/tasks", headers=headers, json={
+        "title": "Clean desk", "assigned_to": "FlowWorkerFree",
+    })
+    assert task.status_code == 200
+    assert client.get("/api/data", headers=auth(employee["token"])).status_code == 200
+    assert client.get("/api/data", headers=headers).get_json()["flow"]["tier"] == "free"
+
+
+def test_flow_checkout_prices_and_activation(client):
+    import time as _time
+
+    ceo = signup(client, "FlowPay", "flowpay@flow.test", company_name="Flow Pay")
+    headers = auth(ceo["token"])
+
+    status = client.get("/api/flow/status", headers=headers).get_json()
+    assert status["flow"]["tier"] == "free"
+    assert status["flow"]["member_count"] == 1
+    assert status["flow"]["price_per_seat"] == 199
+    assert status["flow"]["company_prices"]["200+"] == 1599
+    assert status["flow"]["provider"] == "mock"
+
+    company = client.post("/api/flow/checkout", headers=headers, json={
+        "billing_mode": "company", "headcount_tier": "100-200",
+    }).get_json()["checkout"]
+    assert company["amount_paise"] == 109900
+    assert company["provider"] == "mock"
+    assert company["confirmation_mode"] == "mock"
+
+    individual = client.post("/api/flow/checkout", headers=headers, json={
+        "billing_mode": "individual", "headcount_tier": "2-10",
+    }).get_json()["checkout"]
+    assert individual["amount_paise"] == 19900
+    assert individual["seats"] == 1
+
+    bad = client.post("/api/flow/checkout", headers=headers, json={
+        "billing_mode": "company", "headcount_tier": "500+",
+    })
+    assert bad.status_code == 400
+
+    confirmed = client.post("/api/flow/confirm", headers=headers, json={
+        "checkout_id": individual["checkout_id"],
+    })
+    assert confirmed.status_code == 200, confirmed.get_json()
+    flow = confirmed.get_json()["flow"]
+    assert flow["active"] is True and flow["tier"] == "flow"
+    assert flow["billing_mode"] == "individual"
+    assert flow["plan_expires_at"] > int(_time.time())
+
+    # A checkout can only be confirmed once.
+    again = client.post("/api/flow/confirm", headers=headers, json={"checkout_id": individual["checkout_id"]})
+    assert again.status_code == 409
+
+    unlocked = client.post("/api/chat", headers=headers, json={"text": "Flow is on"})
+    assert unlocked.status_code == 200
+
+
+def test_employee_can_request_the_ceo_to_pay(client):
+    ceo, employee, company_id = _workspace_with_employee(client, "Ask")
+    employee_headers = auth(employee["token"])
+
+    sent = client.post("/api/flow/request", headers=employee_headers, json={
+        "note": "We need team chat for handovers.",
+    })
+    assert sent.status_code == 200, sent.get_json()
+    assert sent.get_json()["success"] is True
+
+    duplicate = client.post("/api/flow/request", headers=employee_headers, json={})
+    assert duplicate.status_code == 200
+    assert duplicate.get_json()["already_requested"] is True
+
+    # Employees cannot read the CEO's request list or start a checkout.
+    assert client.get("/api/flow/requests", headers=employee_headers).status_code == 403
+    assert client.post("/api/flow/checkout", headers=employee_headers, json={
+        "billing_mode": "company", "headcount_tier": "2-10",
+    }).status_code == 403
+    # The CEO himself does not "request" a payment.
+    assert client.post("/api/flow/request", headers=auth(ceo["token"]), json={}).status_code == 400
+
+    requests = client.get("/api/flow/requests", headers=auth(ceo["token"])).get_json()["requests"]
+    assert len(requests) == 1
+    assert requests[0]["employee_email"] == "flowworkerask@flow.test"
+    assert requests[0]["status"] == "pending"
+    assert requests[0]["note"].startswith("We need team chat")
+
+    resolved = client.post("/api/flow/requests/resolve", headers=auth(ceo["token"]), json={
+        "request_id": requests[0]["id"], "status": "seen",
+    })
+    assert resolved.status_code == 200
+
+    # Once Flow is bought, pending/seen requests are closed automatically.
+    enable_flow(client, ceo["token"])
+    requests = client.get("/api/flow/requests", headers=auth(ceo["token"])).get_json()["requests"]
+    assert requests[0]["status"] == "done"
+
+
+def test_flow_is_scoped_to_one_workspace(client):
+    first = signup(client, "FlowOne", "flowone@flow.test", company_name="Flow One")
+    second = signup(client, "FlowTwo", "flowtwo@flow.test", company_name="Flow Two")
+    enable_flow(client, first["token"])
+
+    assert client.post("/api/chat", headers=auth(first["token"]), json={"text": "hi"}).status_code == 200
+    assert client.post("/api/chat", headers=auth(second["token"]), json={"text": "hi"}).status_code == 402
+    assert client.get("/api/flow/status", headers=auth(second["token"])).get_json()["flow"]["tier"] == "free"
+
+
+def test_expired_flow_plan_locks_the_features_again(client):
+    ceo = signup(client, "FlowExpire", "flowexpire@flow.test", company_name="Flow Expire")
+    enable_flow(client, ceo["token"])
+
+    with Tasko.get_db() as conn:
+        conn.execute("UPDATE workspace_plans SET plan_expires_at = 1 WHERE company_id = ?",
+                     (str(ceo["user"]["company_id"]),))
+
+    status = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
+    assert status["active"] is False
+    assert status["expired"] is True
+    assert status["tier"] == "free"
+    assert client.post("/api/chat", headers=auth(ceo["token"]), json={"text": "hi"}).status_code == 402
+
+
+def test_flow_payment_provider_is_abstracted(client):
+    # The mock provider is the default; no gateway SDK or credentials are required.
+    assert Tasko.FLOW_PAYMENT_PROVIDER == "mock"
+    source = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Tasko.py"),
+                  encoding="utf-8").read()
+    for marker in ("import razorpay", "import stripe", "import paypal", "from razorpay", "from stripe", "from paypal"):
+        assert marker not in source.lower(), marker

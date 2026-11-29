@@ -165,6 +165,29 @@ except ValueError:
     SMS_DAILY_LIMIT = 200
 PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
 
+# --- Flow plan (structure only: no payment gateway SDK or credentials are wired in yet) ---
+# Flow unlocks three workspace features. Free workspaces keep tasks, proofs, approvals,
+# activity logs and employee management basics.
+FLOW_GATED_FEATURES = {
+    "daily_routines": "Set daily routines",
+    "employee_permissions": "Employee permissions",
+    "team_chat": "Team chat",
+}
+FLOW_HEADCOUNT_TIERS = ["2-10", "10-50", "50-100", "100-200", "200+"]
+FLOW_COMPANY_PRICES = {          # whole-company monthly price in rupees
+    "2-10": 499,
+    "10-50": 699,
+    "50-100": 899,
+    "100-200": 1099,
+    "200+": 1599,
+}
+FLOW_PER_SEAT_PRICE = 199        # individual monthly price in rupees, per person (CEO included)
+FLOW_PLAN_DAYS = 30              # a confirmed Flow plan runs for 30 days
+FLOW_CHECKOUT_TTL = 30 * 60      # a mock checkout must be confirmed within 30 minutes
+# "mock" is the built-in testing provider. A real gateway is plugged in later by
+# extending create_flow_checkout()/confirm_flow_checkout(); no gateway SDK is imported here.
+FLOW_PAYMENT_PROVIDER = (os.environ.get("FLOW_PAYMENT_PROVIDER") or "mock").strip().lower()
+
 
 # --- Structured AI Output Pydantic Schema ---
 class TaskProofEvaluation(BaseModel):
@@ -280,6 +303,42 @@ def init_db():
                 text TEXT NOT NULL,
                 time TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS workspace_plans (
+                company_id TEXT PRIMARY KEY,
+                plan_tier TEXT NOT NULL DEFAULT 'free',
+                billing_mode TEXT NOT NULL DEFAULT '',
+                headcount_tier TEXT NOT NULL DEFAULT '',
+                seats INTEGER NOT NULL DEFAULT 0,
+                plan_expires_at INTEGER,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS plan_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id TEXT NOT NULL,
+                employee_email TEXT NOT NULL,
+                employee_name TEXT NOT NULL,
+                billing_mode TEXT NOT NULL DEFAULT '',
+                headcount_tier TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS checkout_sessions (
+                id TEXT PRIMARY KEY,
+                company_id TEXT NOT NULL,
+                email TEXT NOT NULL,
+                billing_mode TEXT NOT NULL,
+                headcount_tier TEXT NOT NULL,
+                seats INTEGER NOT NULL DEFAULT 0,
+                amount_paise INTEGER NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'INR',
+                provider TEXT NOT NULL DEFAULT 'mock',
+                provider_ref TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                paid_at INTEGER
+            );
             CREATE TABLE IF NOT EXISTS sms_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 email TEXT NOT NULL,
@@ -312,6 +371,10 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_routines_company ON routines (company_id);
             CREATE INDEX IF NOT EXISTS idx_history_company ON history (company_id, id);
             CREATE INDEX IF NOT EXISTS idx_messages_company ON messages (company_id, id);
+            CREATE INDEX IF NOT EXISTS idx_plan_requests_company ON plan_requests (company_id, status, id);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_plan_requests_open
+                ON plan_requests (company_id, employee_email) WHERE status IN ('pending', 'seen');
+            CREATE INDEX IF NOT EXISTS idx_checkout_company ON checkout_sessions (company_id, status);
         """)
         # Upgrade older databases: add missing columns (safe to run many times).
         for column, ddl in (("phone", "phone TEXT DEFAULT ''"), ("phone_verified", "phone_verified INTEGER DEFAULT 0")):
@@ -335,6 +398,12 @@ def init_db():
                     pass
         # One verified phone number can belong to only ONE account.
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_verified ON users (phone) WHERE phone_verified = 1")
+        # Give every existing workspace a free Flow plan row (safe to run many times).
+        conn.execute(
+            "INSERT OR IGNORE INTO workspace_plans (company_id, plan_tier, billing_mode, headcount_tier, seats, updated_at) "
+            "SELECT DISTINCT company_id, 'free', '', '', 0, ? FROM users WHERE company_id != ''",
+            (int(time.time()),)
+        )
         conn.execute("DELETE FROM sms_log WHERE ts < ?", (int(time.time()) - 7 * 86400,))
         conn.execute("DELETE FROM email_log WHERE ts < ?", (int(time.time()) - 2 * 86400,))
         conn.execute("DELETE FROM pending_signups WHERE created_at < ?", (int(time.time()) - 86400,))
@@ -369,6 +438,149 @@ def serialize_user(row):
         "company_name": row["company_name"],
         # Only a yes/no is shared with other people - the number itself stays private.
         "phone_verified": bool(row["phone_verified"]) if "phone_verified" in row.keys() else False
+    }
+
+
+# ---------------------------------------------------------------------------
+# Flow plan helpers (workspace-level state, pricing and activation)
+# ---------------------------------------------------------------------------
+def ensure_workspace_plan(conn, company_id):
+    """Return this workspace's plan row, creating a free one on first use."""
+    company_id = str(company_id)
+    row = conn.execute("SELECT * FROM workspace_plans WHERE company_id = ?", (company_id,)).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT OR IGNORE INTO workspace_plans "
+            "(company_id, plan_tier, billing_mode, headcount_tier, seats, updated_at) "
+            "VALUES (?, 'free', '', '', 0, ?)",
+            (company_id, int(time.time())),
+        )
+        row = conn.execute("SELECT * FROM workspace_plans WHERE company_id = ?", (company_id,)).fetchone()
+    if row is None:  # extremely unlikely, but never let a read break the request
+        return {
+            "company_id": company_id, "plan_tier": "free", "billing_mode": "",
+            "headcount_tier": "", "seats": 0, "plan_expires_at": None, "updated_at": 0,
+        }
+    return dict(row)
+
+
+def count_billable_seats(conn, company_id):
+    """Approved people in the workspace, including the CEO. At least 1."""
+    row = conn.execute(
+        "SELECT COUNT(*) AS c FROM users WHERE company_id = ? AND status = 'Approved'",
+        (str(company_id),),
+    ).fetchone()
+    return max(1, int(row["c"] or 0))
+
+
+def flow_plan_status(conn, company_id):
+    """The single source of truth the UI and the API gating both use."""
+    plan = ensure_workspace_plan(conn, company_id)
+    stored_tier = plan.get("plan_tier") or "free"
+    expires_at = plan.get("plan_expires_at")
+    now_ts = int(time.time())
+    expired = bool(stored_tier == "flow" and expires_at and int(expires_at) <= now_ts)
+    active = stored_tier == "flow" and not expired
+    days_left = None
+    expires_display = None
+    if expires_at:
+        expires_display = datetime.datetime.fromtimestamp(int(expires_at), APP_TZ).strftime("%d %b %Y")
+        if active:
+            days_left = max(0, (int(expires_at) - now_ts + 86399) // 86400)
+    return {
+        "tier": "flow" if active else "free",
+        "stored_tier": stored_tier,
+        "active": active,
+        "expired": expired,
+        "billing_mode": plan.get("billing_mode") or "",
+        "headcount_tier": plan.get("headcount_tier") or "",
+        "seats": int(plan.get("seats") or 0),
+        "member_count": count_billable_seats(conn, company_id),
+        "plan_expires_at": int(expires_at) if expires_at else None,
+        "plan_expires_at_display": expires_display,
+        "days_left": days_left,
+        "price_per_seat": FLOW_PER_SEAT_PRICE,
+        "company_prices": dict(FLOW_COMPANY_PRICES),
+        "headcount_tiers": list(FLOW_HEADCOUNT_TIERS),
+        "provider": FLOW_PAYMENT_PROVIDER,
+        "features": dict(FLOW_GATED_FEATURES),
+    }
+
+
+def flow_checkout_amount(conn, company_id, billing_mode, headcount_tier):
+    """Return (amount_paise, seats) for a checkout, or raise ValueError with a user-friendly message."""
+    if billing_mode == "individual":
+        seats = count_billable_seats(conn, company_id)
+        return seats * FLOW_PER_SEAT_PRICE * 100, seats
+    if billing_mode == "company":
+        if headcount_tier not in FLOW_COMPANY_PRICES:
+            raise ValueError("Please choose a company headcount tier.")
+        return FLOW_COMPANY_PRICES[headcount_tier] * 100, count_billable_seats(conn, company_id)
+    raise ValueError("Please choose how you want to pay for Flow.")
+
+
+def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, provider, provider_ref=""):
+    """Turn Flow on for a workspace. Shared by the mock flow and (later) a real gateway webhook.
+
+    A real provider integration should verify its webhook signature first, then call this
+    helper. That keeps all gateway-specific code out of this file.
+    """
+    company_id = str(company_id)
+    plan = ensure_workspace_plan(conn, company_id)
+    now_ts = int(time.time())
+    current_expiry = int(plan.get("plan_expires_at") or 0)
+    # Renewing early adds 30 days to the end of the current plan instead of shortening it.
+    if plan.get("plan_tier") == "flow" and current_expiry > now_ts:
+        expires_at = current_expiry + FLOW_PLAN_DAYS * 86400
+    else:
+        expires_at = now_ts + FLOW_PLAN_DAYS * 86400
+    conn.execute(
+        "UPDATE workspace_plans SET plan_tier = 'flow', billing_mode = ?, headcount_tier = ?, "
+        "seats = ?, plan_expires_at = ?, updated_at = ? WHERE company_id = ?",
+        (billing_mode, headcount_tier, int(seats), expires_at, now_ts, company_id)
+    )
+    conn.execute(
+        "UPDATE plan_requests SET status = 'done' WHERE company_id = ? AND status IN ('pending', 'seen')",
+        (company_id,)
+    )
+    log_history(
+        conn, company_id,
+        f"Flow plan activated ({billing_mode}, {headcount_tier or 'per-seat'}, {seats} seats) "
+        f"via {provider}{' ' + provider_ref if provider_ref else ''}"
+    )
+    return expires_at
+
+
+def create_flow_checkout(conn, user, billing_mode, headcount_tier):
+    """Create a provider-agnostic checkout session. The mock provider returns a token the
+    client confirms with /api/flow/confirm. Replace this function's body to call a real
+    gateway (create an order/checkout session and store its id in provider_ref)."""
+    company_id = str(user["company_id"])
+    amount_paise, seats = flow_checkout_amount(conn, company_id, billing_mode, headcount_tier)
+    now_ts = int(time.time())
+    checkout_id = secrets.token_urlsafe(24)
+    conn.execute(
+        "INSERT INTO checkout_sessions "
+        "(id, company_id, email, billing_mode, headcount_tier, seats, amount_paise, currency, "
+        "provider, provider_ref, status, created_at, expires_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 'INR', ?, '', 'pending', ?, ?)",
+        (checkout_id, company_id, user["email"], billing_mode, headcount_tier or "", seats,
+         amount_paise, FLOW_PAYMENT_PROVIDER, now_ts, now_ts + FLOW_CHECKOUT_TTL)
+    )
+    return {
+        "checkout_id": checkout_id,
+        "provider": FLOW_PAYMENT_PROVIDER,
+        "billing_mode": billing_mode,
+        "headcount_tier": headcount_tier or "",
+        "seats": seats,
+        "amount_paise": amount_paise,
+        "amount": amount_paise / 100,
+        "currency": "INR",
+        "expires_in": FLOW_CHECKOUT_TTL,
+        # The mock provider needs a client-side confirmation. A real gateway would
+        # return its own hosted checkout URL/key here instead.
+        "confirmation_mode": "mock" if FLOW_PAYMENT_PROVIDER == "mock" else "external",
+        "confirm_endpoint": "/api/flow/confirm",
     }
 
 
@@ -528,6 +740,30 @@ def has_permission(user, perm):
     if user.get("status") != "Approved":
         return False
     return user["role"] == "CEO" or perm in user.get("permissions", [])
+
+
+def require_flow(feature):
+    """Stack under @require_auth. Returns a clear 402 when the workspace is on the free plan."""
+    label = FLOW_GATED_FEATURES.get(feature, "This feature")
+
+    def decorator(f):
+        @wraps(f)
+        def decorated(*args, **kwargs):
+            user = request.current_user
+            with get_db() as conn:
+                status = flow_plan_status(conn, str(user["company_id"]))
+            if not status["active"]:
+                return jsonify({
+                    "error": f"{label} is part of the Flow plan. Upgrade this workspace to unlock it.",
+                    "code": "flow_required",
+                    "feature": feature,
+                    "feature_label": label,
+                    "plan": status["tier"],
+                    "upgrade": True,
+                }), 402
+            return f(*args, **kwargs)
+        return decorated
+    return decorator
 
 
 # ---------------------------------------------------------------------------
@@ -1049,6 +1285,74 @@ HTML_TEMPLATE = r"""
         /* Section headings get a tiny lift */
         h2 { animation: fadeInDown 0.5s var(--ease-out-expo) backwards; }
 
+        /* --- Flow plan: badges, upgrade screen and lock banners --- */
+        .flow-lock {
+            margin-left: auto; font-size: 0.62em; font-weight: 700; letter-spacing: 0.04em;
+            text-transform: uppercase; color: #fbbf24; background: rgba(217, 119, 6, 0.16);
+            border: 1px solid rgba(217, 119, 6, 0.35); padding: 2px 7px; border-radius: 20px;
+            line-height: 1.4; flex: 0 0 auto;
+        }
+        .flow-nav-badge {
+            margin-left: auto; font-size: 0.68em; font-weight: 700; letter-spacing: 0.03em;
+            color: #fff; background: linear-gradient(135deg, var(--accent), #8b5cf6);
+            padding: 2px 8px; border-radius: 20px; line-height: 1.4;
+        }
+        .flow-nav-badge.active { background: rgba(5, 150, 105, 0.2); color: #34d399; border: 1px solid rgba(5, 150, 105, 0.35); }
+        .flow-hero { background: linear-gradient(135deg, rgba(94, 106, 210, 0.18), var(--card-bg) 58%); }
+        .flow-eyebrow { font-size: 0.7em; text-transform: uppercase; letter-spacing: 0.14em; color: var(--accent); font-weight: 700; }
+        .flow-status-badge {
+            display: inline-flex; align-items: center; gap: 7px; font-size: 0.78em; font-weight: 700;
+            padding: 6px 14px; border-radius: 20px; color: #fbbf24;
+            background: rgba(217, 119, 6, 0.14); border: 1px solid rgba(217, 119, 6, 0.35);
+        }
+        .flow-status-badge.active { color: #34d399; background: rgba(5, 150, 105, 0.14); border-color: rgba(5, 150, 105, 0.35); }
+        .flow-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+        .flow-feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-top: 22px; }
+        .flow-feature { background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 12px; padding: 14px; display: flex; gap: 10px; align-items: flex-start; }
+        .flow-feature .flow-dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 5px; background: var(--accent); box-shadow: 0 0 10px var(--accent); flex: 0 0 auto; }
+        .flow-feature.unlocked .flow-dot { background: #34d399; box-shadow: 0 0 10px #34d399; }
+        .flow-mode-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 16px 0 22px; }
+        .flow-mode-btn {
+            width: 100%; background: var(--input-bg); color: var(--text-color); border: 1px solid var(--border-color);
+            box-shadow: none; text-align: left; flex-direction: column; align-items: flex-start; gap: 3px; padding: 16px;
+        }
+        .flow-mode-btn:hover { background: var(--card-hover); border-color: var(--accent); transform: none; box-shadow: none; }
+        .flow-mode-btn.selected { border-color: var(--accent); background: rgba(94, 106, 210, 0.12); box-shadow: inset 0 0 0 1px var(--accent); }
+        .flow-mode-btn b { font-size: 1em; }
+        .flow-mode-btn small { color: var(--subtext); font-size: 0.8em; }
+        .flow-headcount-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 10px; margin: 10px 0 20px; }
+        .flow-tier {
+            width: 100%; background: var(--input-bg); color: var(--text-color); border: 1px solid var(--border-color);
+            box-shadow: none; flex-direction: column; gap: 2px; padding: 12px 8px; font-size: 0.85em;
+        }
+        .flow-tier:hover { background: var(--card-hover); border-color: var(--accent); transform: none; box-shadow: none; }
+        .flow-tier.selected { border-color: var(--accent); background: rgba(94, 106, 210, 0.14); box-shadow: inset 0 0 0 1px var(--accent); }
+        .flow-tier small { color: var(--subtext); font-size: 0.78em; }
+        .flow-summary {
+            display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
+            background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 12px;
+            padding: 16px 18px; margin-bottom: 16px;
+        }
+        .flow-summary .flow-amount { font-size: 1.7em; font-weight: 700; letter-spacing: -0.02em; }
+        .flow-gate {
+            display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+            background: rgba(217, 119, 6, 0.08); border: 1px solid rgba(217, 119, 6, 0.3);
+            border-radius: 12px; padding: 14px 18px; margin-bottom: 20px;
+        }
+        .flow-gate b { color: #fbbf24; }
+        .flow-gate button {
+            width: auto; margin: 0; padding: 8px 16px; font-size: 0.85em; background: rgba(217, 119, 6, 0.18);
+            color: #fbbf24; border: 1px solid rgba(217, 119, 6, 0.35); box-shadow: none;
+        }
+        .flow-request-row {
+            display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+            padding: 12px 0; border-bottom: 1px solid var(--border-color);
+        }
+        .flow-request-row:last-child { border-bottom: none; }
+        .flow-empty { color: var(--subtext); font-size: 0.9em; }
+        .flow-note { background: var(--input-bg); border-left: 3px solid var(--accent); border-radius: 0 10px 10px 0; padding: 12px 16px; margin-top: 14px; font-size: 0.85em; color: var(--subtext); }
+        .flow-mock-box { background: var(--input-bg); border: 1px dashed rgba(94, 106, 210, 0.5); border-radius: 12px; padding: 18px; margin-top: 16px; }
+
         /* --- Small screens: turn the sidebar into a scrollable top bar --- */
         @media (max-width: 900px) {
             body { flex-direction: column; height: auto; min-height: 100vh; overflow: auto; }
@@ -1063,6 +1367,7 @@ HTML_TEMPLATE = r"""
             .main-content { padding: 20px; overflow: visible; }
             .card { padding: 20px; }
             .kanban-grid { grid-template-columns: 1fr; }
+            .flow-mode-toggle { grid-template-columns: 1fr; }
             .chat-box { height: 55vh; }
             table { display: block; overflow-x: auto; white-space: nowrap; }
             #authContainer, #waitingContainer { height: auto; min-height: 100vh; padding: 20px; box-sizing: border-box; }
@@ -1271,9 +1576,10 @@ HTML_TEMPLATE = r"""
                 <button type="button" class="nav-item active" onclick="switchSection('tasksSection', this)">Assigned Tasks</button>
                 <button type="button" class="nav-item" onclick="switchSection('routinesSection', this)">Daily Routines</button>
                 <button type="button" id="navAssign" class="nav-item ceo-only hidden" onclick="switchSection('assignSection', this)">Assign Task</button>
-                <button type="button" id="navRoutinesConfig" class="nav-item ceo-only hidden" onclick="switchSection('routinesConfigSection', this)">Set Daily Routines</button>
-                <button type="button" id="navApprovals" class="nav-item ceo-only hidden" onclick="switchSection('approvalsSection', this)">Employee Approvals</button>
-                <button type="button" id="navChat" class="nav-item" onclick="switchSection('chatSection', this)">Team Chat</button>
+                <button type="button" id="navRoutinesConfig" class="nav-item ceo-only hidden" onclick="switchSection('routinesConfigSection', this)">Set Daily Routines <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
+                <button type="button" id="navApprovals" class="nav-item ceo-only hidden" onclick="switchSection('approvalsSection', this)">Employee Approvals <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
+                <button type="button" id="navChat" class="nav-item" onclick="switchSection('chatSection', this)">Team Chat <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
+                <button type="button" id="navFlow" class="nav-item" onclick="switchSection('flowSection', this)">Flow <span id="navFlowBadge" class="flow-nav-badge">Upgrade</span></button>
                 <button type="button" id="navLogs" class="nav-item" onclick="switchSection('logsSection', this)">Activity Logs</button>
                 <button type="button" class="nav-item" onclick="switchSection('settingsSection', this)">Settings</button>
             </div>
@@ -1401,6 +1707,10 @@ HTML_TEMPLATE = r"""
                 <div class="card">
                     <h2>Configure Auto-Daily Routines</h2>
                     <p style="font-size:0.9em; color:var(--subtext);">Set up mandatory tasks that your team must perform and check off every single day.</p>
+                    <div class="flow-gate hidden" data-flow-gate="daily_routines">
+                        <div><b>Flow required:</b> setting daily routines is a Flow feature.</div>
+                        <button type="button" onclick="openFlowSection()">View Flow</button>
+                    </div>
                     
                     <label style="font-size:0.85em; color:var(--subtext);">Routine Title & Instructions</label>
                     <input type="text" id="routineTitle" placeholder="e.g. Open Shop & Verify Inventory">
@@ -1421,6 +1731,10 @@ HTML_TEMPLATE = r"""
                 <div class="card">
                     <h2>Employee Approvals & Role Management</h2>
                     <p style="font-size:0.9em; color:var(--subtext);">Review pending join requests, assign custom stances/roles, and configure granular permissions.</p>
+                    <div class="flow-gate hidden" data-flow-gate="employee_permissions">
+                        <div><b>Flow required:</b> changing employee permissions is a Flow feature. Approving new employees still works on Free.</div>
+                        <button type="button" onclick="openFlowSection()">View Flow</button>
+                    </div>
                     
                     <h4 style="margin-top:24px; font-size:0.95em; color:var(--subtext);">Pending Requests</h4>
                     <div id="pendingUsersList" style="margin-bottom:24px;">No pending users.</div>
@@ -1433,11 +1747,99 @@ HTML_TEMPLATE = r"""
             <div id="chatSection" class="section-view hidden">
                 <div class="card" style="height:calc(100vh - 120px); display:flex; flex-direction:column;">
                     <h2>Live Workspace Chat</h2>
+                    <div class="flow-gate hidden" data-flow-gate="team_chat">
+                        <div><b>Flow required:</b> team chat is a Flow feature.</div>
+                        <button type="button" onclick="openFlowSection()">View Flow</button>
+                    </div>
                     <div id="chatBox" class="chat-box" style="flex:1;"></div>
-                    <div style="display:flex; gap:12px; margin-top:auto;">
+                    <div id="chatComposer" style="display:flex; gap:12px; margin-top:auto;">
                         <input type="text" id="chatInput" placeholder="Type a message to the team..." onkeydown="if(event.key==='Enter') sendChatMessage()" style="margin:0;">
                         <button type="button" onclick="sendChatMessage()" style="width: auto; margin:0; padding:0 28px;">Send</button>
                     </div>
+                </div>
+            </div>
+
+            <div id="flowSection" class="section-view hidden">
+                <div class="card flow-hero">
+                    <div class="flow-hero-top">
+                        <div>
+                            <div class="flow-eyebrow">Tasko Flow</div>
+                            <h2 style="margin:6px 0 8px;">Power tools for your workspace</h2>
+                            <p style="font-size:0.9em; color:var(--subtext); margin:0; max-width:580px;">
+                                Flow unlocks daily routines, employee permissions and team chat.
+                                Tasks, AI proof checks and employee approvals stay free forever.
+                            </p>
+                        </div>
+                        <span id="flowStatusBadge" class="flow-status-badge">Free plan</span>
+                    </div>
+                    <div id="flowStatusLine" class="flow-note">Free plan - upgrade to unlock the three features below.</div>
+                    <div class="flow-feature-grid">
+                        <div class="flow-feature" data-flow-feature="daily_routines">
+                            <span class="flow-dot"></span>
+                            <div><b>Set daily routines</b><div style="font-size:0.82em; color:var(--subtext);">Recurring checklists that reset every morning.</div></div>
+                        </div>
+                        <div class="flow-feature" data-flow-feature="employee_permissions">
+                            <span class="flow-dot"></span>
+                            <div><b>Employee permissions</b><div style="font-size:0.82em; color:var(--subtext);">Granular per-person roles and access.</div></div>
+                        </div>
+                        <div class="flow-feature" data-flow-feature="team_chat">
+                            <span class="flow-dot"></span>
+                            <div><b>Team chat</b><div style="font-size:0.82em; color:var(--subtext);">A live workspace channel for the whole team.</div></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="flowUpgradeCard" class="card hidden">
+                    <h3>Upgrade this workspace</h3>
+                    <p style="font-size:0.9em; color:var(--subtext); margin-bottom:0;">
+                        Choose how many people you are paying for. Prices are monthly, in Indian rupees.
+                    </p>
+                    <div class="flow-mode-toggle">
+                        <button type="button" id="flowModeIndividual" class="flow-mode-btn" onclick="selectFlowMode('individual')">
+                            <b>Per person</b>
+                            <small>&#8377;199 / person / month (CEO included)</small>
+                        </button>
+                        <button type="button" id="flowModeCompany" class="flow-mode-btn" onclick="selectFlowMode('company')">
+                            <b>Whole company</b>
+                            <small>One flat monthly price by headcount</small>
+                        </button>
+                    </div>
+                    <label style="font-size:0.85em; color:var(--subtext);">How many people work in this company?</label>
+                    <div id="flowHeadcountGrid" class="flow-headcount-grid"></div>
+                    <div id="flowSummary" class="flow-summary"></div>
+                    <button type="button" id="flowCheckoutBtn" onclick="startFlowCheckout()">Upgrade to Flow</button>
+                    <div class="flow-note">
+                        Test mode: checkout is simulated locally. No card is charged and no payment gateway is connected yet.
+                    </div>
+                </div>
+
+                <div id="flowMockCard" class="card hidden">
+                    <h3>Confirm test payment</h3>
+                    <p style="font-size:0.9em; color:var(--subtext);">
+                        This stands in for a real payment gateway. Confirming activates Flow immediately.
+                    </p>
+                    <div id="flowMockDetails"></div>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:16px;">
+                        <button type="button" id="flowMockConfirmBtn" onclick="confirmFlowCheckout()" style="width:auto; padding:10px 20px;">Simulate successful payment</button>
+                        <button type="button" onclick="cancelFlowCheckout()" style="width:auto; padding:10px 20px; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none;">Cancel</button>
+                    </div>
+                </div>
+
+                <div id="flowEmployeeCard" class="card hidden">
+                    <h3>Ask your CEO to enable Flow</h3>
+                    <p style="font-size:0.9em; color:var(--subtext);">
+                        Only the workspace CEO can pay for Flow. Send a request and it will appear on their Flow screen.
+                    </p>
+                    <label style="font-size:0.85em; color:var(--subtext);">Optional message</label>
+                    <input type="text" id="flowRequestNote" maxlength="300" placeholder="e.g. We need Team Chat for the shift handover">
+                    <button type="button" id="flowRequestBtn" onclick="requestFlowFromCeo()">Request CEO to pay for Flow</button>
+                    <div id="flowRequestStatus" class="flow-note hidden"></div>
+                </div>
+
+                <div id="flowRequestsCard" class="card hidden">
+                    <h3>Employee requests to pay for Flow</h3>
+                    <p style="font-size:0.9em; color:var(--subtext);">Employees can ask you to enable Flow from their app.</p>
+                    <div id="flowRequestsList" class="flow-empty">No requests yet.</div>
                 </div>
             </div>
 
@@ -1553,6 +1955,24 @@ HTML_TEMPLATE = r"""
         let lastDataSignature = "";
         let currentTaskView = "list";
         let uiLocked = false;
+        let currentFlow = null;
+        let myFlowRequest = null;
+        let flowBillingMode = "individual";
+        let flowHeadcountTier = "2-10";
+        let pendingFlowCheckout = null;
+
+        function isCEOUser() {
+            return !!currentUser && currentUser.role === "CEO";
+        }
+
+        function isFlowActive() {
+            return !!(currentFlow && currentFlow.active);
+        }
+
+        function flowFeatureLabel(feature) {
+            const labels = { daily_routines: "Set daily routines", employee_permissions: "Employee permissions", team_chat: "Team chat" };
+            return labels[feature] || "This feature";
+        }
 
         function lockUI() { uiLocked = true; }
         function unlockUI() { uiLocked = false; }
@@ -1595,6 +2015,7 @@ HTML_TEMPLATE = r"""
             { title: "Go to Assigned Tasks", action: () => { switchSection("tasksSection", document.querySelector(".sidebar-menu button")); closeCommandPalette(); } },
             { title: "Go to Daily Routines", action: () => { switchSection("routinesSection", document.querySelectorAll(".sidebar-menu button")[1]); closeCommandPalette(); } },
             { title: "Go to Team Chat", action: () => { switchSection("chatSection", document.getElementById("navChat")); closeCommandPalette(); } },
+            { title: "Go to Flow Plans", action: () => { openFlowSection(); closeCommandPalette(); } },
             { title: "Go to Settings", action: () => { const btns = document.querySelectorAll(".sidebar-menu button"); switchSection("settingsSection", btns[btns.length - 1]); closeCommandPalette(); } },
             { title: "Toggle Dark / Light Theme", action: () => { toggleTheme(); closeCommandPalette(); } },
             { title: "Switch to Kanban Board View", action: () => { setTaskView("kanban"); switchSection("tasksSection", document.querySelector(".sidebar-menu button")); closeCommandPalette(); } },
@@ -2243,6 +2664,9 @@ HTML_TEMPLATE = r"""
             authToken = null;
             lastDataSignature = "";
             lastChatId = 0;
+            currentFlow = null;
+            myFlowRequest = null;
+            pendingFlowCheckout = null;
             localStorage.removeItem("tasko_user");
             localStorage.removeItem("tasko_token");
             if (workspaceRefreshInterval) clearInterval(workspaceRefreshInterval);
@@ -2279,6 +2703,340 @@ HTML_TEMPLATE = r"""
 
             const saveCompanyBtn = document.getElementById("saveCompanyBtn");
             if (saveCompanyBtn) saveCompanyBtn.classList.toggle("hidden", currentUser.role !== "CEO");
+            applyFlowUI();
+        }
+
+        // ------------------------------------------------------------------
+        // Flow plan UI
+        // ------------------------------------------------------------------
+        function flowPricing() {
+            const f = currentFlow || {};
+            return {
+                perSeat: f.price_per_seat || 199,
+                company: f.company_prices || { "2-10": 499, "10-50": 699, "50-100": 899, "100-200": 1099, "200+": 1599 },
+                tiers: f.headcount_tiers || ["2-10", "10-50", "50-100", "100-200", "200+"],
+                memberCount: Math.max(1, f.member_count || 1)
+            };
+        }
+
+        function applyFlowUI() {
+            const active = isFlowActive();
+            const flow = currentFlow || {};
+
+            document.querySelectorAll("[data-flow-lock]").forEach(el => el.classList.toggle("hidden", active));
+            document.querySelectorAll("[data-flow-gate]").forEach(el => el.classList.toggle("hidden", active));
+            document.querySelectorAll("[data-flow-feature]").forEach(el => el.classList.toggle("unlocked", active));
+
+            const navBadge = document.getElementById("navFlowBadge");
+            if (navBadge) {
+                navBadge.textContent = active ? "Active" : "Upgrade";
+                navBadge.classList.toggle("active", active);
+            }
+
+            const composer = document.getElementById("chatComposer");
+            if (composer) composer.classList.toggle("hidden", !active);
+            const chatBox = document.getElementById("chatBox");
+            if (chatBox && !active) {
+                chatBox.innerHTML = '<i style="color:var(--subtext);">Team chat unlocks with the Flow plan.</i>';
+            }
+
+            const badge = document.getElementById("flowStatusBadge");
+            const line = document.getElementById("flowStatusLine");
+            if (badge) {
+                badge.classList.toggle("active", active);
+                badge.textContent = active ? "Flow active" : (flow.expired ? "Flow expired" : "Free plan");
+            }
+            if (line) {
+                if (active) {
+                    const modeText = flow.billing_mode === "company"
+                        ? `whole company plan (${flow.headcount_tier})`
+                        : `per-seat plan (${flow.seats} seats)`;
+                    line.innerHTML = `Flow is active on the <b>${escapeHtml(modeText)}</b>` +
+                        (flow.plan_expires_at_display
+                            ? ` - renews or expires on <b>${escapeHtml(flow.plan_expires_at_display)}</b>.`
+                            : ".");
+                } else if (flow.expired) {
+                    line.innerHTML = `Your Flow plan expired on <b>${escapeHtml(flow.plan_expires_at_display || "an earlier date")}</b>. Renew below to unlock the tools again.`;
+                } else {
+                    line.innerHTML = "You are on the <b>Free</b> plan. Tasks, AI proofs and approvals work normally; the three Flow tools are locked.";
+                }
+            }
+
+            const upgradeCard = document.getElementById("flowUpgradeCard");
+            const employeeCard = document.getElementById("flowEmployeeCard");
+            const requestsCard = document.getElementById("flowRequestsCard");
+            if (upgradeCard) upgradeCard.classList.toggle("hidden", !isCEOUser());
+            if (employeeCard) employeeCard.classList.toggle("hidden", isCEOUser() || active);
+            if (requestsCard) requestsCard.classList.toggle("hidden", !isCEOUser());
+
+            const requestPending = !!(myFlowRequest && (myFlowRequest.status === "pending" || myFlowRequest.status === "seen"));
+            const statusBox = document.getElementById("flowRequestStatus");
+            if (statusBox) {
+                statusBox.classList.toggle("hidden", !requestPending);
+                if (requestPending) {
+                    statusBox.textContent = myFlowRequest.status === "seen"
+                        ? "Your CEO has seen your request."
+                        : "Request sent. Waiting for your CEO to upgrade the workspace.";
+                }
+            }
+            const requestBtn = document.getElementById("flowRequestBtn");
+            if (requestBtn) {
+                requestBtn.disabled = requestPending;
+                requestBtn.textContent = requestPending ? "Request sent" : "Request CEO to pay for Flow";
+            }
+
+            renderFlowPricing();
+        }
+
+        function renderFlowPricing() {
+            const grid = document.getElementById("flowHeadcountGrid");
+            if (!grid) return;
+            const pricing = flowPricing();
+            if (!pricing.tiers.includes(flowHeadcountTier)) flowHeadcountTier = pricing.tiers[0];
+
+            grid.innerHTML = pricing.tiers.map(tier => `
+                <button type="button" class="flow-tier ${tier === flowHeadcountTier ? "selected" : ""}" onclick="selectFlowTier('${tier}')">
+                    <b>${escapeHtml(tier)}</b>
+                    <small>${flowBillingMode === "company" ? "&#8377;" + pricing.company[tier] + "/mo" : "people"}</small>
+                </button>`).join("");
+
+            const individualBtn = document.getElementById("flowModeIndividual");
+            const companyBtn = document.getElementById("flowModeCompany");
+            if (individualBtn) individualBtn.classList.toggle("selected", flowBillingMode === "individual");
+            if (companyBtn) companyBtn.classList.toggle("selected", flowBillingMode === "company");
+
+            const people = pricing.memberCount;
+            const amount = flowBillingMode === "company"
+                ? pricing.company[flowHeadcountTier]
+                : people * pricing.perSeat;
+            const summary = document.getElementById("flowSummary");
+            if (summary) {
+                summary.innerHTML = `
+                    <div>
+                        <div style="font-size:0.75em; text-transform:uppercase; letter-spacing:0.06em; color:var(--subtext);">Monthly total</div>
+                        <div class="flow-amount">&#8377;${Number(amount).toLocaleString("en-IN")}<span style="font-size:0.45em; color:var(--subtext); font-weight:500;"> / month</span></div>
+                    </div>
+                    <div style="font-size:0.85em; color:var(--subtext); max-width:320px;">
+                        ${flowBillingMode === "company"
+                            ? `Whole company plan for the ${escapeHtml(flowHeadcountTier)} headcount band.`
+                            : `&#8377;${pricing.perSeat} x ${people} ${people === 1 ? "person" : "people"} (CEO included).`}
+                    </div>`;
+            }
+            const checkoutBtn = document.getElementById("flowCheckoutBtn");
+            if (checkoutBtn) checkoutBtn.textContent = isFlowActive() ? "Renew for another 30 days" : "Upgrade to Flow";
+        }
+
+        window.selectFlowMode = function(mode) {
+            flowBillingMode = mode === "company" ? "company" : "individual";
+            renderFlowPricing();
+        };
+
+        window.selectFlowTier = function(tier) {
+            flowHeadcountTier = tier;
+            renderFlowPricing();
+        };
+
+        window.openFlowSection = function() {
+            switchSection("flowSection", document.getElementById("navFlow"));
+            loadFlowStatus();
+        };
+
+        async function loadFlowStatus() {
+            if (!currentUser || !authToken) return;
+            try {
+                const res = await apiFetch("/api/flow/status");
+                if (!res.ok) return;
+                const data = await res.json();
+                currentFlow = data.flow || null;
+                myFlowRequest = data.my_request || null;
+                applyFlowUI();
+                renderFlowRequests(data.requests || []);
+            } catch (err) {
+                console.log("Flow status refresh failed:", err);
+            }
+        }
+
+        function renderFlowRequests(requests) {
+            const list = document.getElementById("flowRequestsList");
+            if (!list) return;
+            if (!requests || requests.length === 0) {
+                list.className = "flow-empty";
+                list.innerHTML = "No requests yet.";
+                return;
+            }
+            list.className = "";
+            list.innerHTML = requests.map(r => {
+                let when = "";
+                if (r.created_at) {
+                    when = new Date(r.created_at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+                }
+                const badge = r.status === "pending"
+                    ? '<span class="badge-pending"><span class="pulsing-dot"></span>New</span>'
+                    : (r.status === "seen" ? '<span class="badge-done">Seen</span>' : '<span class="badge-done">Done</span>');
+                const actions = r.status === "pending"
+                    ? `<button type="button" onclick="resolveFlowRequest(${r.id}, 'seen')" style="width:auto; padding:6px 12px; font-size:0.8em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none;">Mark seen</button>
+                       <button type="button" onclick="resolveFlowRequest(${r.id}, 'done')" style="width:auto; padding:6px 12px; font-size:0.8em; background:rgba(5,150,105,0.15); color:#34d399; border:1px solid rgba(5,150,105,0.3); box-shadow:none;">Done</button>`
+                    : "";
+                return `<div class="flow-request-row">
+                    <div>
+                        <div><b>${escapeHtml(r.employee_name)}</b> <span style="color:var(--subtext); font-size:0.85em;">(${escapeHtml(r.employee_email)})</span></div>
+                        ${r.note ? `<div style="font-size:0.82em; color:var(--subtext); margin-top:2px;">"${escapeHtml(r.note)}"</div>` : ""}
+                        <div style="font-size:0.75em; color:var(--subtext); margin-top:2px;">${escapeHtml(when)}</div>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">${badge}${actions}</div>
+                </div>`;
+            }).join("");
+        }
+
+        window.startFlowCheckout = async function() {
+            if (!isCEOUser()) {
+                showToast("Only the workspace CEO can upgrade to Flow.", "error");
+                return;
+            }
+            showLoader("Creating test checkout...");
+            try {
+                const res = await apiFetch("/api/flow/checkout", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ billing_mode: flowBillingMode, headcount_tier: flowHeadcountTier })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.error || "Could not start checkout.", "error");
+                    return;
+                }
+                pendingFlowCheckout = data.checkout;
+                renderMockCheckout();
+                document.getElementById("flowUpgradeCard").classList.add("hidden");
+                document.getElementById("flowMockCard").classList.remove("hidden");
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            } finally {
+                hideLoader();
+            }
+        };
+
+        function renderMockCheckout() {
+            const box = document.getElementById("flowMockDetails");
+            if (!box || !pendingFlowCheckout) return;
+            const c = pendingFlowCheckout;
+            box.innerHTML = `
+                <div class="flow-summary" style="margin-bottom:0;">
+                    <div>
+                        <div style="font-size:0.75em; text-transform:uppercase; letter-spacing:0.06em; color:var(--subtext);">Amount</div>
+                        <div class="flow-amount">&#8377;${Number(c.amount).toLocaleString("en-IN")}</div>
+                    </div>
+                    <div style="font-size:0.85em; color:var(--subtext);">
+                        ${c.billing_mode === "company"
+                            ? `Whole company - ${escapeHtml(c.headcount_tier)} headcount`
+                            : `Per person - ${c.seats} seats`}<br>
+                        Reference: ${escapeHtml(String(c.checkout_id).slice(0, 12))}
+                    </div>
+                </div>`;
+        }
+
+        window.confirmFlowCheckout = async function() {
+            if (!pendingFlowCheckout) return;
+            const btn = document.getElementById("flowMockConfirmBtn");
+            if (btn) btn.disabled = true;
+            showLoader("Activating Flow...");
+            try {
+                const res = await apiFetch("/api/flow/confirm", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ checkout_id: pendingFlowCheckout.checkout_id })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.error || "Could not confirm the checkout.", "error");
+                    return;
+                }
+                currentFlow = data.flow || currentFlow;
+                pendingFlowCheckout = null;
+                document.getElementById("flowMockCard").classList.add("hidden");
+                document.getElementById("flowUpgradeCard").classList.remove("hidden");
+                applyFlowUI();
+                lastDataSignature = "";
+                showToast("Flow is active! The workspace tools are unlocked.");
+                await loadFlowStatus();
+                loadDashboardData();
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            } finally {
+                hideLoader();
+                if (btn) btn.disabled = false;
+            }
+        };
+
+        window.cancelFlowCheckout = function() {
+            pendingFlowCheckout = null;
+            document.getElementById("flowMockCard").classList.add("hidden");
+            document.getElementById("flowUpgradeCard").classList.remove("hidden");
+        };
+
+        window.requestFlowFromCeo = async function() {
+            const btn = document.getElementById("flowRequestBtn");
+            const noteEl = document.getElementById("flowRequestNote");
+            if (btn) btn.disabled = true;
+            showLoader("Sending request...");
+            try {
+                const res = await apiFetch("/api/flow/request", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        note: noteEl ? noteEl.value.trim() : "",
+                        billing_mode: flowBillingMode,
+                        headcount_tier: flowHeadcountTier
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.error || "Could not send the request.", "error");
+                    return;
+                }
+                if (noteEl) noteEl.value = "";
+                myFlowRequest = { status: "pending" };
+                applyFlowUI();
+                showToast(data.message || "Request sent to your CEO.");
+                await loadFlowStatus();
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            } finally {
+                hideLoader();
+                if (btn) btn.disabled = false;
+            }
+        };
+
+        window.resolveFlowRequest = async function(requestId, status) {
+            try {
+                const res = await apiFetch("/api/flow/requests/resolve", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ request_id: requestId, status })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.error || "Could not update the request.", "error");
+                    return;
+                }
+                showToast(status === "done" ? "Request marked done." : "Request marked as seen.", "info");
+                await loadFlowStatus();
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            }
+        };
+
+        function showFlowRequired(feature) {
+            showToast(`${flowFeatureLabel(feature)} needs the Flow plan.`, "error");
+            openFlowSection();
+        }
+
+        function handleFlowFailure(res, result) {
+            if (res && res.status === 402) {
+                showFlowRequired((result && result.feature) || "");
+                return true;
+            }
+            return false;
         }
 
         async function checkLoginState() {
@@ -2325,6 +3083,7 @@ HTML_TEMPLATE = r"""
 
             updatePermissionUI();
             loadPhoneStatus();
+            loadFlowStatus();
 
             if (hasPerm("assign_tasks") || hasPerm("config_routines") || hasPerm("handle_approvals")) {
                 loadEmployeesDropdown();
@@ -2655,6 +3414,10 @@ HTML_TEMPLATE = r"""
         };
 
         window.saveEmployee = async function(key, email) {
+            if (!isFlowActive()) {
+                showFlowRequired("employee_permissions");
+                return;
+            }
             lockUI();
             try {
                 const stance = document.getElementById(`empStance_${key}`).value.trim();
@@ -2678,6 +3441,8 @@ HTML_TEMPLATE = r"""
                     await checkLoginState();
                     loadEmployeesManagement();
                     loadEmployeesDropdown();
+                } else if (handleFlowFailure(res, result)) {
+                    return;
                 } else {
                     showToast(result.error || "Could not update employee.", "error");
                 }
@@ -2773,6 +3538,10 @@ HTML_TEMPLATE = r"""
         };
 
         window.createDailyRoutine = async function() {
+            if (!isFlowActive()) {
+                showFlowRequired("daily_routines");
+                return;
+            }
             lockUI();
             try {
                 const data = {
@@ -2794,6 +3563,8 @@ HTML_TEMPLATE = r"""
                     document.getElementById("routineTitle").value = "";
                     showToast("Daily routine configured successfully!");
                     loadDashboardData();
+                } else if (handleFlowFailure(res, result)) {
+                    return;
                 } else {
                     showToast(result.error || "Failed to add routine", "error");
                 }
@@ -2817,6 +3588,12 @@ HTML_TEMPLATE = r"""
                 }
                 if (!res.ok) return;
                 const data = await res.json();
+
+                if (data.flow) {
+                    const flowChanged = JSON.stringify(data.flow) !== JSON.stringify(currentFlow);
+                    currentFlow = data.flow;
+                    if (flowChanged) applyFlowUI();
+                }
 
                 if (data.me) {
                     const before = JSON.stringify(currentUser);
@@ -2897,6 +3674,10 @@ HTML_TEMPLATE = r"""
         }
 
         window.deleteRoutine = async function(routineId) {
+            if (!isFlowActive()) {
+                showFlowRequired("daily_routines");
+                return;
+            }
             if (!confirm("Delete this daily routine? Its check-off history will be removed.")) return;
             lockUI();
             showLoader("Deleting routine...");
@@ -2911,6 +3692,8 @@ HTML_TEMPLATE = r"""
                     showToast("Routine deleted.");
                     lastDataSignature = "";
                     loadDashboardData();
+                } else if (handleFlowFailure(res, result)) {
+                    return;
                 } else {
                     showToast(result.error || "Could not delete routine.", "error");
                 }
@@ -3267,6 +4050,11 @@ HTML_TEMPLATE = r"""
 
         async function loadWorkspaceChat() {
             if (!currentUser || !authToken || document.hidden) return;
+            if (!isFlowActive()) {
+                const lockedBox = document.getElementById("chatBox");
+                if (lockedBox) lockedBox.innerHTML = '<i style="color:var(--subtext);">Team chat unlocks with the Flow plan.</i>';
+                return;
+            }
             try {
                 const url = lastChatId > 0 ? `/api/chat?after=${lastChatId}` : "/api/chat";
                 const res = await apiFetch(url);
@@ -3298,6 +4086,10 @@ HTML_TEMPLATE = r"""
             const input = document.getElementById("chatInput");
             const text = input.value.trim();
             if (!text) return;
+            if (!isFlowActive()) {
+                showFlowRequired("team_chat");
+                return;
+            }
             try {
                 const sendRes = await apiFetch("/api/chat", {
                     method: "POST",
@@ -3306,6 +4098,7 @@ HTML_TEMPLATE = r"""
                 });
                 if (!sendRes.ok) {
                     const sendErr = await sendRes.json().catch(() => ({}));
+                    if (handleFlowFailure(sendRes, sendErr)) return;
                     showToast(sendErr.error || "Message could not be sent.", "error");
                     return;
                 }
@@ -3587,6 +4380,7 @@ def email_verify():
                     "company_id": company_id, "company_name": company_name
                 }
                 _insert_or_reapply(conn, existing, fields)
+                ensure_workspace_plan(conn, company_id)
                 log_history(conn, company_id, f"Company '{company_name}' created by CEO {pend['name']}")
             else:
                 company_id = pend["company_id"]
@@ -3718,6 +4512,8 @@ def check_status():
     if user["status"] == "Kicked":
         return jsonify({"status": "Kicked"})
     if user["status"] == "Approved":
+        with get_db() as conn:
+            flow = flow_plan_status(conn, str(user["company_id"]))
         return jsonify({
             "status": "Approved",
             "name": user["name"],
@@ -3725,7 +4521,8 @@ def check_status():
             "company_name": user["company_name"],
             "stance": user["stance"],
             "permissions": user["permissions"],
-            "phone_verified": user.get("phone_verified", False)
+            "phone_verified": user.get("phone_verified", False),
+            "flow": flow,
         })
     return jsonify({"status": "Pending", "name": user["name"], "role": user["role"]})
 
@@ -3768,10 +4565,21 @@ def get_data():
                 "SELECT * FROM history WHERE company_id = ? ORDER BY id DESC LIMIT 100", (company_id,)
             ).fetchall()]
 
+        flow = flow_plan_status(conn, company_id)
+        flow_requests = 0
+        if user["role"] == "CEO":
+            flow_row = conn.execute(
+                "SELECT COUNT(*) AS c FROM plan_requests WHERE company_id = ? AND status = 'pending'",
+                (company_id,)
+            ).fetchone()
+            flow_requests = int(flow_row["c"] or 0)
+
     return jsonify({
         "tasks": tasks,
         "routines": routines,
         "history": history,
+        "flow": flow,
+        "flow_requests": flow_requests,
         # Fresh copy of the caller's role/permissions, so the UI can react to
         # changes (promotion, demotion, kick) without a page reload.
         "me": {
@@ -3925,6 +4733,7 @@ def update_task_status():
 
 @app.route("/api/routines", methods=["POST"])
 @require_auth
+@require_flow("daily_routines")
 def add_routine():
     user = request.current_user
     if not has_permission(user, "config_routines"):
@@ -3949,6 +4758,7 @@ def add_routine():
 
 @app.route("/api/routines/delete", methods=["POST"])
 @require_auth
+@require_flow("daily_routines")
 def delete_routine():
     user = request.current_user
     if not has_permission(user, "config_routines"):
@@ -4186,6 +4996,7 @@ def get_proof(task_id):
 
 @app.route("/api/chat", methods=["GET", "POST"])
 @require_auth
+@require_flow("team_chat")
 def workspace_chat():
     user = request.current_user
     if user["status"] != "Approved":
@@ -4290,6 +5101,7 @@ def get_employees_list():
 
 @app.route("/api/admin/update-employee", methods=["POST"])
 @require_auth
+@require_flow("employee_permissions")
 @require_permission("modify_stances")
 def update_employee():
     """Change an employee's stance and/or permissions after they were approved."""
@@ -4376,6 +5188,227 @@ def update_company():
         conn.execute("UPDATE users SET company_name = ? WHERE company_id = ?", (new_name, str(admin["company_id"])))
         log_history(conn, admin["company_id"], f"Workspace company name updated to '{new_name}'")
         return jsonify({"success": True})
+
+
+# ---------------------------------------------------------------------------
+# Flow plan: status, employee requests and provider-agnostic checkout
+# ---------------------------------------------------------------------------
+# The payment layer is intentionally dumb right now. "mock" creates a checkout
+# token and /api/flow/confirm activates the plan. To add Razorpay (or any other
+# gateway), create its order in create_flow_checkout(), return its checkout link
+# to the browser, and have its webhook verify the signature and then call
+# activate_flow_plan(...) with the session's company_id.
+@app.route("/api/flow/status", methods=["GET"])
+@require_auth
+def flow_status():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+
+    company_id = str(user["company_id"])
+    with get_db() as conn:
+        flow = flow_plan_status(conn, company_id)
+        pending_row = conn.execute(
+            "SELECT COUNT(*) AS c FROM plan_requests WHERE company_id = ? AND status = 'pending'",
+            (company_id,)
+        ).fetchone()
+        my_request = conn.execute(
+            "SELECT * FROM plan_requests WHERE company_id = ? AND employee_email = ? ORDER BY id DESC LIMIT 1",
+            (company_id, user["email"])
+        ).fetchone()
+        requests = []
+        if user["role"] == "CEO":
+            requests = [dict(r) for r in conn.execute(
+                "SELECT * FROM plan_requests WHERE company_id = ? "
+                "ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'seen' THEN 1 ELSE 2 END, id DESC LIMIT 50",
+                (company_id,)
+            ).fetchall()]
+
+    return jsonify({
+        "success": True,
+        "flow": flow,
+        "is_ceo": user["role"] == "CEO",
+        "pending_requests": int(pending_row["c"] or 0),
+        "my_request": dict(my_request) if my_request else None,
+        "requests": requests,
+    })
+
+
+@app.route("/api/flow/request", methods=["POST"])
+@require_auth
+def request_flow_payment():
+    """An employee asks the workspace CEO to pay for Flow."""
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    if user["role"] == "CEO":
+        return jsonify({"error": "You are the CEO - you can upgrade the workspace yourself."}), 400
+    if is_rate_limited("flow_request", user["email"], 5, 3600):
+        return jsonify({"error": "You're sending requests too quickly. Please wait a little."}), 429
+
+    company_id = str(user["company_id"])
+    data = get_body()
+    note = clean_text(data.get("note"), 300)
+    with get_db() as conn:
+        flow = flow_plan_status(conn, company_id)
+        if flow["active"]:
+            return jsonify({"success": True, "already_active": True,
+                            "message": "Flow is already active in this workspace."})
+        existing = conn.execute(
+            "SELECT id FROM plan_requests WHERE company_id = ? AND employee_email = ? AND status IN ('pending', 'seen')",
+            (company_id, user["email"])
+        ).fetchone()
+        if existing:
+            return jsonify({"success": True, "already_requested": True, "request_id": existing["id"],
+                            "message": "Your CEO already has your request."})
+
+        now_ts = int(time.time())
+        try:
+            request_id = conn.execute(
+                "INSERT INTO plan_requests "
+                "(company_id, employee_email, employee_name, billing_mode, headcount_tier, note, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
+                (company_id, user["email"], user["name"],
+                 clean_text(data.get("billing_mode"), 20), clean_text(data.get("headcount_tier"), 20), note, now_ts)
+            ).lastrowid
+        except sqlite3.IntegrityError:
+            # Two workers raced: the unique index kept only one open request.
+            return jsonify({"success": True, "already_requested": True,
+                            "message": "Your CEO already has your request."})
+        log_history(conn, company_id, f"{user['name']} asked the CEO to upgrade the workspace to Flow")
+
+    return jsonify({
+        "success": True,
+        "request_id": request_id,
+        "message": "Request sent. Your CEO will see it in their Flow screen.",
+    })
+
+
+@app.route("/api/flow/requests", methods=["GET"])
+@require_auth
+def list_flow_requests():
+    user = request.current_user
+    if user["role"] != "CEO":
+        return jsonify({"error": "Only the workspace CEO can see these requests."}), 403
+    with get_db() as conn:
+        requests = [dict(r) for r in conn.execute(
+            "SELECT * FROM plan_requests WHERE company_id = ? ORDER BY id DESC LIMIT 100",
+            (str(user["company_id"]),)
+        ).fetchall()]
+    return jsonify({"requests": requests})
+
+
+@app.route("/api/flow/requests/resolve", methods=["POST"])
+@require_auth
+def resolve_flow_request():
+    user = request.current_user
+    if user["role"] != "CEO":
+        return jsonify({"error": "Only the workspace CEO can handle these requests."}), 403
+
+    data = get_body()
+    request_id = parse_int(data.get("request_id"))
+    status = data.get("status")
+    if request_id is None:
+        return jsonify({"error": "Invalid request."}), 400
+    if status not in ("seen", "done"):
+        return jsonify({"error": "Invalid status."}), 400
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM plan_requests WHERE id = ? AND company_id = ?",
+            (request_id, str(user["company_id"]))
+        ).fetchone()
+        if not row:
+            return jsonify({"error": "Request not found."}), 404
+        conn.execute("UPDATE plan_requests SET status = ? WHERE id = ?", (status, request_id))
+    return jsonify({"success": True})
+
+
+@app.route("/api/flow/checkout", methods=["POST"])
+@require_auth
+def start_flow_checkout():
+    """Create a checkout session. Only the CEO can start an upgrade."""
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    if user["role"] != "CEO":
+        return jsonify({"error": "Only the workspace CEO can pay for Flow."}), 403
+    if FLOW_PAYMENT_PROVIDER != "mock":
+        return jsonify({
+            "error": "Payments are not configured yet. Please try again later.",
+            "code": "provider_unavailable",
+        }), 503
+
+    data = get_body()
+    billing_mode = data.get("billing_mode")
+    headcount_tier = clean_text(data.get("headcount_tier"), 20)
+    if billing_mode not in ("individual", "company"):
+        return jsonify({"error": "Please choose individual or company billing."}), 400
+
+    try:
+        with get_db() as conn:
+            checkout = create_flow_checkout(conn, user, billing_mode, headcount_tier)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    return jsonify({"success": True, "checkout": checkout})
+
+
+@app.route("/api/flow/confirm", methods=["POST"])
+@require_auth
+def confirm_flow_checkout():
+    """Mock provider confirmation. A real gateway would expose a signed webhook instead."""
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    if user["role"] != "CEO":
+        return jsonify({"error": "Only the workspace CEO can activate Flow."}), 403
+
+    checkout_id = clean_text(get_body().get("checkout_id"), 120)
+    if not checkout_id:
+        return jsonify({"error": "Missing checkout reference."}), 400
+
+    now_ts = int(time.time())
+    company_id = str(user["company_id"])
+    with get_db() as conn:
+        session = conn.execute(
+            "SELECT * FROM checkout_sessions WHERE id = ? AND company_id = ?",
+            (checkout_id, company_id)
+        ).fetchone()
+        if not session:
+            return jsonify({"error": "Checkout not found. Please start again."}), 404
+        if session["status"] != "pending":
+            return jsonify({"error": "This checkout was already used. Please start again."}), 409
+        if int(session["expires_at"]) <= now_ts:
+            conn.execute("UPDATE checkout_sessions SET status = 'expired' WHERE id = ?", (checkout_id,))
+            return jsonify({"error": "This checkout expired. Please start again."}), 400
+        if session["provider"] != "mock":
+            return jsonify({
+                "error": "This checkout must be completed on the payment provider.",
+                "code": "provider_confirmation_required",
+            }), 409
+
+        expires_at = activate_flow_plan(
+            conn, company_id, session["billing_mode"], session["headcount_tier"],
+            int(session["seats"]), "mock", checkout_id[:12]
+        )
+        conn.execute(
+            "UPDATE checkout_sessions SET status = 'paid', paid_at = ? WHERE id = ?",
+            (now_ts, checkout_id)
+        )
+        conn.execute(
+            "UPDATE checkout_sessions SET status = 'cancelled' "
+            "WHERE company_id = ? AND status = 'pending' AND id != ?",
+            (company_id, checkout_id)
+        )
+        flow = flow_plan_status(conn, company_id)
+
+    return jsonify({
+        "success": True,
+        "flow": flow,
+        "expires_at": expires_at,
+        "message": "Flow is now active for this workspace.",
+    })
 
 
 # ---------------------------------------------------------------------------
