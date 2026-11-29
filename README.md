@@ -18,6 +18,10 @@ mandatory e-mail verification (6-digit code via Brevo) and optional Twilio phone
 - Downloadable product documentation, linked from the app and landing page
 - Free vs **Flow** plan: tasks, AI proofs and approvals are always free; Flow unlocks
   daily routines, employee permissions and team chat
+- Workspace people limit set by the CEO at sign-up (employees are never asked), editable
+  in Settings; new employees are refused with a "workspace is full" message when it is reached
+- Teams with a manager; anyone who can assign tasks can send one task to a whole team
+  or to a single employee
 
 ## Product documentation
 
@@ -50,8 +54,21 @@ Flow is bought by the CEO from the **Flow** page. Pricing:
 | Whole company, 100-200 | ₹1,099 / month |
 | Whole company, 200+ | ₹1,599 / month |
 
+The selected headcount band is also the workspace's **people limit**. A 500-person
+workspace must choose the 200+ band; picking 2-10 is refused, so nobody can pay for 10
+people and fill the workspace with 500. The CEO is asked how many people the company has
+when creating the workspace (employees are never asked). The limit is editable in
+**Settings**, and increasing it past the paid band opens the matching Flow upgrade.
+New employees see "This workspace is full... Ask your CEO to increase the people limit"
+once every seat is taken.
+
 A confirmed plan runs for 30 days. Employees can press **Request CEO to pay for Flow**;
 the request appears on the CEO's Flow page and is closed automatically when Flow is bought.
+
+Teams are managed by the CEO on the **Teams** page: create a team, pick a manager and
+tick its members. Anyone with the `assign_tasks` permission can then choose a team in
+**Assign Task**; the task is created for every approved member at once. Team management
+is intentionally CEO-only, but no Flow plan is required to use teams or assign tasks.
 
 Payments are deliberately provider-agnostic. `FLOW_PAYMENT_PROVIDER=mock` (the default)
 uses a local test checkout: no gateway SDK, no credentials and no card is charged. To plug
@@ -99,7 +116,7 @@ Environment variables are documented in `.env.example`. Do not commit `.env`.
 
 | Path | Contents |
 | --- | --- |
-| `$DATA_DIR/tasko.db` | users, tasks, routines, chat, history, Flow plans/requests/checkouts |
+| `$DATA_DIR/tasko.db` | users, teams, tasks, routines, chat, history, Flow plans/requests/checkouts |
 | `$DATA_DIR/secret.key` | auto-generated JWT signing key (if `SECRET_KEY` is unset) |
 | `$DATA_DIR/proofs/` | proof images kept for human review |
 
@@ -122,7 +139,10 @@ Back up the whole `DATA_DIR` volume. SQLite runs in WAL mode; copy the `.db`,
 | POST | `/api/routines`, `/api/routines/complete`, `/api/routines/delete` | routines (create/delete need Flow) |
 | GET/POST | `/api/chat` | read (`?after=<id>`) or send messages (Flow) |
 | POST | `/api/admin/approve-user`, `/api/admin/update-employee`, `/api/admin/kick-employee` | people (permission edits need Flow) |
-| GET | `/api/flow/status` | current plan, pricing and the caller's request state |
+| POST | `/api/admin/update-company-size` | CEO changes the workspace people limit (402 if a Flow upgrade is needed) |
+| GET | `/api/teams` | teams, managers and members for the workspace |
+| POST | `/api/teams/save`, `/api/teams/delete` | CEO creates/edits/deletes teams |
+| GET | `/api/flow/status` | current plan, pricing, people limit and the caller's request state |
 | POST | `/api/flow/request` | employee asks the CEO to buy Flow |
 | GET / POST | `/api/flow/requests`, `/api/flow/requests/resolve` | CEO's request inbox |
 | POST | `/api/flow/checkout` | create a provider-agnostic checkout (CEO) |

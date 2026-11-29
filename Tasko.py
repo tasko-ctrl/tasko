@@ -181,6 +181,17 @@ FLOW_COMPANY_PRICES = {          # whole-company monthly price in rupees
     "100-200": 1099,
     "200+": 1599,
 }
+# The selected band is also the people limit: a company on "2-10" can hold at
+# most 10 people. None means no practical ceiling for the 200+ band.
+FLOW_TIER_MAX_SEATS = {
+    "2-10": 10,
+    "10-50": 50,
+    "50-100": 100,
+    "100-200": 200,
+    "200+": None,
+}
+FLOW_MAX_COMPANY_SIZE = 100000
+DEFAULT_SEAT_LIMIT = 10          # used only for old workspaces that never chose a size
 FLOW_PER_SEAT_PRICE = 199        # individual monthly price in rupees, per person (CEO included)
 FLOW_PLAN_DAYS = 30              # a confirmed Flow plan runs for 30 days
 FLOW_CHECKOUT_TTL = 30 * 60      # a mock checkout must be confirmed within 30 minutes
@@ -309,8 +320,22 @@ def init_db():
                 billing_mode TEXT NOT NULL DEFAULT '',
                 headcount_tier TEXT NOT NULL DEFAULT '',
                 seats INTEGER NOT NULL DEFAULT 0,
+                seat_limit INTEGER NOT NULL DEFAULT 0,
                 plan_expires_at INTEGER,
                 updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS teams (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                manager_email TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS team_members (
+                team_id INTEGER NOT NULL,
+                company_id TEXT NOT NULL,
+                employee_email TEXT NOT NULL,
+                PRIMARY KEY (team_id, employee_email)
             );
             CREATE TABLE IF NOT EXISTS plan_requests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -330,6 +355,7 @@ def init_db():
                 billing_mode TEXT NOT NULL,
                 headcount_tier TEXT NOT NULL,
                 seats INTEGER NOT NULL DEFAULT 0,
+                seat_limit INTEGER NOT NULL DEFAULT 0,
                 amount_paise INTEGER NOT NULL,
                 currency TEXT NOT NULL DEFAULT 'INR',
                 provider TEXT NOT NULL DEFAULT 'mock',
@@ -352,6 +378,7 @@ def init_db():
                 role TEXT NOT NULL,
                 company_id TEXT DEFAULT '',
                 company_name TEXT DEFAULT '',
+                company_size INTEGER NOT NULL DEFAULT 0,
                 token_hash TEXT NOT NULL,
                 code_hash TEXT NOT NULL,
                 expires_at INTEGER NOT NULL,
@@ -375,6 +402,9 @@ def init_db():
             CREATE UNIQUE INDEX IF NOT EXISTS idx_plan_requests_open
                 ON plan_requests (company_id, employee_email) WHERE status IN ('pending', 'seen');
             CREATE INDEX IF NOT EXISTS idx_checkout_company ON checkout_sessions (company_id, status);
+            CREATE INDEX IF NOT EXISTS idx_teams_company ON teams (company_id, id);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_teams_company_name ON teams (company_id, name COLLATE NOCASE);
+            CREATE INDEX IF NOT EXISTS idx_team_members_company ON team_members (company_id, team_id);
         """)
         # Upgrade older databases: add missing columns (safe to run many times).
         for column, ddl in (("phone", "phone TEXT DEFAULT ''"), ("phone_verified", "phone_verified INTEGER DEFAULT 0")):
@@ -396,13 +426,37 @@ def init_db():
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {ddl}")
                 except sqlite3.OperationalError:
                     pass
+        # New Flow columns for databases created before seat limits and company size existed.
+        for table, column, ddl in (
+            ("workspace_plans", "seat_limit", "seat_limit INTEGER NOT NULL DEFAULT 0"),
+            ("checkout_sessions", "seat_limit", "seat_limit INTEGER NOT NULL DEFAULT 0"),
+            ("pending_signups", "company_size", "company_size INTEGER NOT NULL DEFAULT 0"),
+        ):
+            existing_cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+            if column not in existing_cols:
+                try:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+                except sqlite3.OperationalError:
+                    pass
         # One verified phone number can belong to only ONE account.
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_verified ON users (phone) WHERE phone_verified = 1")
         # Give every existing workspace a free Flow plan row (safe to run many times).
         conn.execute(
-            "INSERT OR IGNORE INTO workspace_plans (company_id, plan_tier, billing_mode, headcount_tier, seats, updated_at) "
-            "SELECT DISTINCT company_id, 'free', '', '', 0, ? FROM users WHERE company_id != ''",
+            "INSERT OR IGNORE INTO workspace_plans (company_id, plan_tier, billing_mode, headcount_tier, seats, seat_limit, updated_at) "
+            "SELECT DISTINCT company_id, 'free', '', '', 0, 0, ? FROM users WHERE company_id != ''",
             (int(time.time()),)
+        )
+        # Old workspaces had no people limit. Pick a sensible one (never below the
+        # people already inside, and never below the band they paid for).
+        conn.execute(
+            "UPDATE workspace_plans SET seat_limit = MAX(?, "
+            "  COALESCE((SELECT COUNT(*) FROM users u WHERE u.company_id = workspace_plans.company_id "
+            "            AND u.status IN ('Approved', 'Pending')), 0), "
+            "  CASE headcount_tier "
+            "    WHEN '2-10' THEN 10 WHEN '10-50' THEN 50 WHEN '50-100' THEN 100 "
+            "    WHEN '100-200' THEN 200 WHEN '200+' THEN 1000000 ELSE 0 END"
+            ") WHERE seat_limit <= 0",
+            (DEFAULT_SEAT_LIMIT,)
         )
         conn.execute("DELETE FROM sms_log WHERE ts < ?", (int(time.time()) - 7 * 86400,))
         conn.execute("DELETE FROM email_log WHERE ts < ?", (int(time.time()) - 2 * 86400,))
@@ -451,15 +505,16 @@ def ensure_workspace_plan(conn, company_id):
     if row is None:
         conn.execute(
             "INSERT OR IGNORE INTO workspace_plans "
-            "(company_id, plan_tier, billing_mode, headcount_tier, seats, updated_at) "
-            "VALUES (?, 'free', '', '', 0, ?)",
+            "(company_id, plan_tier, billing_mode, headcount_tier, seats, seat_limit, updated_at) "
+            "VALUES (?, 'free', '', '', 0, 0, ?)",
             (company_id, int(time.time())),
         )
         row = conn.execute("SELECT * FROM workspace_plans WHERE company_id = ?", (company_id,)).fetchone()
     if row is None:  # extremely unlikely, but never let a read break the request
         return {
             "company_id": company_id, "plan_tier": "free", "billing_mode": "",
-            "headcount_tier": "", "seats": 0, "plan_expires_at": None, "updated_at": 0,
+            "headcount_tier": "", "seats": 0, "seat_limit": 0,
+            "plan_expires_at": None, "updated_at": 0,
         }
     return dict(row)
 
@@ -471,6 +526,50 @@ def count_billable_seats(conn, company_id):
         (str(company_id),),
     ).fetchone()
     return max(1, int(row["c"] or 0))
+
+
+def workspace_seat_usage(conn, company_id):
+    """Everyone taking up a seat: approved employees plus people waiting for approval."""
+    row = conn.execute(
+        "SELECT COUNT(*) AS c FROM users WHERE company_id = ? AND status IN ('Approved', 'Pending')",
+        (str(company_id),),
+    ).fetchone()
+    return int(row["c"] or 0)
+
+
+def workspace_seat_limit(conn, company_id):
+    """The people limit the CEO chose for this workspace. At least 1."""
+    plan = ensure_workspace_plan(conn, company_id)
+    return max(1, int(plan.get("seat_limit") or 0) or DEFAULT_SEAT_LIMIT)
+
+
+def required_company_tier(seat_limit):
+    """The cheapest headcount band whose ceiling can hold this many people."""
+    seat_limit = max(1, int(seat_limit or 0))
+    for tier in FLOW_HEADCOUNT_TIERS:
+        cap = FLOW_TIER_MAX_SEATS.get(tier)
+        if cap is None or seat_limit <= cap:
+            return tier
+    return FLOW_HEADCOUNT_TIERS[-1]
+
+
+def tier_can_hold(tier, seat_limit):
+    cap = FLOW_TIER_MAX_SEATS.get(tier)
+    return cap is None or max(0, int(seat_limit or 0)) <= cap
+
+
+def workspace_capacity_error(conn, company_id, extra=1):
+    """Return a friendly error tuple when another person cannot fit, else None."""
+    limit = workspace_seat_limit(conn, company_id)
+    used = workspace_seat_usage(conn, company_id)
+    if used + int(extra) > limit:
+        return (
+            f"This workspace is full ({used} of {limit} people). "
+            "Ask your CEO to increase the people limit in Settings.",
+            409,
+            {"code": "company_full", "used": used, "limit": limit},
+        )
+    return None
 
 
 def flow_plan_status(conn, company_id):
@@ -487,6 +586,8 @@ def flow_plan_status(conn, company_id):
         expires_display = datetime.datetime.fromtimestamp(int(expires_at), APP_TZ).strftime("%d %b %Y")
         if active:
             days_left = max(0, (int(expires_at) - now_ts + 86399) // 86400)
+    seat_limit = max(1, int(plan.get("seat_limit") or 0) or DEFAULT_SEAT_LIMIT)
+    seats_used = workspace_seat_usage(conn, company_id)
     return {
         "tier": "flow" if active else "free",
         "stored_tier": stored_tier,
@@ -496,6 +597,11 @@ def flow_plan_status(conn, company_id):
         "headcount_tier": plan.get("headcount_tier") or "",
         "seats": int(plan.get("seats") or 0),
         "member_count": count_billable_seats(conn, company_id),
+        "seat_limit": seat_limit,
+        "seats_used": seats_used,
+        "seats_remaining": max(0, seat_limit - seats_used),
+        "is_full": seats_used >= seat_limit,
+        "required_tier": required_company_tier(seat_limit),
         "plan_expires_at": int(expires_at) if expires_at else None,
         "plan_expires_at_display": expires_display,
         "days_left": days_left,
@@ -507,19 +613,40 @@ def flow_plan_status(conn, company_id):
     }
 
 
-def flow_checkout_amount(conn, company_id, billing_mode, headcount_tier):
-    """Return (amount_paise, seats) for a checkout, or raise ValueError with a user-friendly message."""
+def flow_checkout_amount(conn, company_id, billing_mode, headcount_tier, requested_limit=None):
+    """Return (amount_paise, seats, seat_limit) for a checkout, or raise ValueError.
+
+    The chosen headcount band is also the workspace's people limit, so a
+    workspace with more people than the band can hold is refused instead of
+    being allowed to underpay. ``requested_limit`` lets Settings ask for a
+    bigger limit in the same checkout.
+    """
+    seat_limit = max(1, int(requested_limit or 0) or workspace_seat_limit(conn, company_id))
+    if seat_limit > FLOW_MAX_COMPANY_SIZE:
+        raise ValueError(f"The people limit cannot be more than {FLOW_MAX_COMPANY_SIZE}.")
     if billing_mode == "individual":
-        seats = count_billable_seats(conn, company_id)
-        return seats * FLOW_PER_SEAT_PRICE * 100, seats
+        # Per-person billing pays for the seats it unlocks. Renewing after the
+        # workspace grew asks for the bigger seat count in Settings.
+        if requested_limit:
+            seats = max(1, int(requested_limit), workspace_seat_usage(conn, company_id))
+        else:
+            seats = max(count_billable_seats(conn, company_id), workspace_seat_usage(conn, company_id))
+        return seats * FLOW_PER_SEAT_PRICE * 100, seats, seats
     if billing_mode == "company":
         if headcount_tier not in FLOW_COMPANY_PRICES:
             raise ValueError("Please choose a company headcount tier.")
-        return FLOW_COMPANY_PRICES[headcount_tier] * 100, count_billable_seats(conn, company_id)
+        if not tier_can_hold(headcount_tier, seat_limit):
+            needed = required_company_tier(seat_limit)
+            raise ValueError(
+                f"Your workspace has a {seat_limit}-person limit, which needs the "
+                f"{needed} plan (or larger). You can lower the people limit in Settings first."
+            )
+        return FLOW_COMPANY_PRICES[headcount_tier] * 100, count_billable_seats(conn, company_id), seat_limit
     raise ValueError("Please choose how you want to pay for Flow.")
 
 
-def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, provider, provider_ref=""):
+def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, provider,
+                       provider_ref="", seat_limit=None):
     """Turn Flow on for a workspace. Shared by the mock flow and (later) a real gateway webhook.
 
     A real provider integration should verify its webhook signature first, then call this
@@ -534,10 +661,12 @@ def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, pr
         expires_at = current_expiry + FLOW_PLAN_DAYS * 86400
     else:
         expires_at = now_ts + FLOW_PLAN_DAYS * 86400
+    final_limit = max(1, int(seat_limit if seat_limit is not None else plan.get("seat_limit") or 0)
+                      or DEFAULT_SEAT_LIMIT)
     conn.execute(
         "UPDATE workspace_plans SET plan_tier = 'flow', billing_mode = ?, headcount_tier = ?, "
-        "seats = ?, plan_expires_at = ?, updated_at = ? WHERE company_id = ?",
-        (billing_mode, headcount_tier, int(seats), expires_at, now_ts, company_id)
+        "seats = ?, seat_limit = ?, plan_expires_at = ?, updated_at = ? WHERE company_id = ?",
+        (billing_mode, headcount_tier, int(seats), final_limit, expires_at, now_ts, company_id)
     )
     conn.execute(
         "UPDATE plan_requests SET status = 'done' WHERE company_id = ? AND status IN ('pending', 'seen')",
@@ -551,21 +680,47 @@ def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, pr
     return expires_at
 
 
-def create_flow_checkout(conn, user, billing_mode, headcount_tier):
+def get_workspace_teams(conn, company_id):
+    """Teams with their manager and approved members, ready for the JSON API."""
+    teams = []
+    rows = conn.execute(
+        "SELECT * FROM teams WHERE company_id = ? ORDER BY name COLLATE NOCASE",
+        (str(company_id),)
+    ).fetchall()
+    for row in rows:
+        member_rows = conn.execute(
+            "SELECT u.email, u.name FROM team_members m "
+            "JOIN users u ON u.email = m.employee_email "
+            "WHERE m.team_id = ? AND m.company_id = ? AND u.status = 'Approved' "
+            "ORDER BY u.name COLLATE NOCASE",
+            (row["id"], str(company_id))
+        ).fetchall()
+        teams.append({
+            "id": int(row["id"]),
+            "name": row["name"],
+            "manager_email": row["manager_email"] or "",
+            "members": [{"email": r["email"], "name": r["name"]} for r in member_rows],
+        })
+    return teams
+
+
+def create_flow_checkout(conn, user, billing_mode, headcount_tier, requested_limit=None):
     """Create a provider-agnostic checkout session. The mock provider returns a token the
     client confirms with /api/flow/confirm. Replace this function's body to call a real
     gateway (create an order/checkout session and store its id in provider_ref)."""
     company_id = str(user["company_id"])
-    amount_paise, seats = flow_checkout_amount(conn, company_id, billing_mode, headcount_tier)
+    amount_paise, seats, seat_limit = flow_checkout_amount(
+        conn, company_id, billing_mode, headcount_tier, requested_limit
+    )
     now_ts = int(time.time())
     checkout_id = secrets.token_urlsafe(24)
     conn.execute(
         "INSERT INTO checkout_sessions "
-        "(id, company_id, email, billing_mode, headcount_tier, seats, amount_paise, currency, "
+        "(id, company_id, email, billing_mode, headcount_tier, seats, seat_limit, amount_paise, currency, "
         "provider, provider_ref, status, created_at, expires_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, 'INR', ?, '', 'pending', ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, '', 'pending', ?, ?)",
         (checkout_id, company_id, user["email"], billing_mode, headcount_tier or "", seats,
-         amount_paise, FLOW_PAYMENT_PROVIDER, now_ts, now_ts + FLOW_CHECKOUT_TTL)
+         seat_limit, amount_paise, FLOW_PAYMENT_PROVIDER, now_ts, now_ts + FLOW_CHECKOUT_TTL)
     )
     return {
         "checkout_id": checkout_id,
@@ -573,6 +728,7 @@ def create_flow_checkout(conn, user, billing_mode, headcount_tier):
         "billing_mode": billing_mode,
         "headcount_tier": headcount_tier or "",
         "seats": seats,
+        "seat_limit": seat_limit,
         "amount_paise": amount_paise,
         "amount": amount_paise / 100,
         "currency": "INR",
@@ -1327,6 +1483,8 @@ HTML_TEMPLATE = r"""
         }
         .flow-tier:hover { background: var(--card-hover); border-color: var(--accent); transform: none; box-shadow: none; }
         .flow-tier.selected { border-color: var(--accent); background: rgba(94, 106, 210, 0.14); box-shadow: inset 0 0 0 1px var(--accent); }
+        .flow-tier.disabled, .flow-tier:disabled { opacity: 0.42; cursor: not-allowed; border-style: dashed; }
+        .flow-tier.disabled:hover, .flow-tier:disabled:hover { background: var(--input-bg); border-color: var(--border-color); }
         .flow-tier small { color: var(--subtext); font-size: 0.78em; }
         .flow-summary {
             display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
@@ -1525,6 +1683,11 @@ HTML_TEMPLATE = r"""
                     <option value="CEO">CEO (Create Workspace)</option>
                 </select>
                 <input type="text" id="suCompanyName" placeholder="Company Name" class="hidden">
+                <div id="suCompanySizeWrap" class="hidden">
+                    <label style="font-size:0.85em; color:var(--subtext); display:block; margin:10px 0 6px;">How many people work in your company?</label>
+                    <input type="number" id="suCompanySize" min="1" max="100000" step="1" placeholder="e.g. 25">
+                    <p style="font-size:0.78em; color:var(--subtext); margin:6px 0 0; line-height:1.5;">This is your workspace's people limit. You can change it later in Settings.</p>
+                </div>
                 <button type="button" onclick="window.nextSignupStep()" style="margin-top:12px;">Continue to Workspace ID</button>
                 <p style="margin-top:22px; font-size:0.85em; text-align:center; color:var(--subtext);">Already have an account? <button type="button" onclick="window.toggleAuth('login')" style="background:none; border:none; color:var(--accent); cursor:pointer; padding:0; font-size:1em; font-weight:500; text-decoration:underline; box-shadow:none; width:auto; display:inline;">Sign in</button></p>
             </div>
@@ -1579,6 +1742,7 @@ HTML_TEMPLATE = r"""
                 <button type="button" id="navRoutinesConfig" class="nav-item ceo-only hidden" onclick="switchSection('routinesConfigSection', this)">Set Daily Routines <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
                 <button type="button" id="navApprovals" class="nav-item ceo-only hidden" onclick="switchSection('approvalsSection', this)">Employee Approvals <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
                 <button type="button" id="navChat" class="nav-item" onclick="switchSection('chatSection', this)">Team Chat <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
+                <button type="button" id="navTeams" class="nav-item hidden" onclick="switchSection('teamsSection', this)">Teams</button>
                 <button type="button" id="navFlow" class="nav-item" onclick="switchSection('flowSection', this)">Flow <span id="navFlowBadge" class="flow-nav-badge">Upgrade</span></button>
                 <button type="button" id="navLogs" class="nav-item" onclick="switchSection('logsSection', this)">Activity Logs</button>
                 <button type="button" class="nav-item" onclick="switchSection('settingsSection', this)">Settings</button>
@@ -1700,6 +1864,35 @@ HTML_TEMPLATE = r"""
                     </select>
                     
                     <button type="button" onclick="createTask()" style="margin-top:12px;">Assign Task to Team Member</button>
+                </div>
+            </div>
+
+            <div id="teamsSection" class="section-view hidden">
+                <div class="card">
+                    <h2>Teams</h2>
+                    <p style="font-size:0.9em; color:var(--subtext);">Group your employees into teams, pick a manager, then assign one task to the whole team at once.</p>
+
+                    <div style="margin-top:20px; background:var(--input-bg); border:1px solid var(--border-color); border-radius:12px; padding:18px;">
+                        <h4 id="teamFormTitle" style="margin:0 0 12px; font-size:0.98em;">Create a team</h4>
+                        <label style="font-size:0.85em; color:var(--subtext);">Team name</label>
+                        <input type="text" id="teamName" maxlength="60" placeholder="e.g. Frontend Team">
+
+                        <label style="font-size:0.85em; color:var(--subtext);">Team manager</label>
+                        <select id="teamManagerSelect">
+                            <option value="">No manager</option>
+                        </select>
+
+                        <label style="font-size:0.85em; color:var(--subtext); display:block; margin-top:12px;">Members</label>
+                        <div id="teamMembersBox" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:6px; font-size:0.88em; margin:8px 0 14px;"></div>
+
+                        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                            <button type="button" onclick="saveTeam()" id="saveTeamBtn" style="width:auto; padding:10px 20px;">Save team</button>
+                            <button type="button" onclick="resetTeamForm()" id="cancelTeamBtn" style="width:auto; padding:10px 20px; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; display:none;">Cancel edit</button>
+                        </div>
+                    </div>
+
+                    <h4 style="margin-top:28px; font-size:0.95em; color:var(--subtext);">Workspace teams</h4>
+                    <div id="teamsList" class="flow-empty">No teams yet.</div>
                 </div>
             </div>
 
@@ -1876,6 +2069,19 @@ HTML_TEMPLATE = r"""
                         <input type="text" id="settingsCompanyId" readonly style="opacity:0.7; cursor:not-allowed;">
                     </div>
 
+                    <div id="settingsSeatCard" class="hidden" style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
+                        <label style="font-size:0.85em; color:var(--subtext);">People limit</label>
+                        <p style="font-size:0.82em; color:var(--subtext); margin:6px 0 10px; line-height:1.6;">
+                            How many people this workspace can hold. New employees are refused when it is full.
+                            Increasing it beyond your paid Flow band asks you to upgrade.
+                        </p>
+                        <div style="display:flex; gap:12px;">
+                            <input type="number" id="settingsCompanySize" min="1" max="100000" step="1">
+                            <button type="button" onclick="updateCompanySize()" id="saveCompanySizeBtn" style="width:auto; margin:8px 0 18px 0; padding:0 20px;">Save limit</button>
+                        </div>
+                        <div id="settingsSeatUsage" class="flow-note" style="margin-top:0;"></div>
+                    </div>
+
                     <div style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
                         <label style="font-size:0.85em; color:var(--subtext); display:block; margin-bottom:10px;">Appearance Theme</label>
                         <button type="button" onclick="toggleTheme()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); width:auto; padding:10px 18px; box-shadow:none;">Toggle Dark / Light Mode</button>
@@ -1960,6 +2166,9 @@ HTML_TEMPLATE = r"""
         let flowBillingMode = "individual";
         let flowHeadcountTier = "2-10";
         let pendingFlowCheckout = null;
+        let flowRequestedCompanySize = null;
+        let cachedTeams = [];
+        let editingTeamId = null;
 
         function isCEOUser() {
             return !!currentUser && currentUser.role === "CEO";
@@ -2516,10 +2725,13 @@ HTML_TEMPLATE = r"""
         window.toggleCompanyInput = function() {
             const role = document.getElementById("suRole").value;
             const compInput = document.getElementById("suCompanyName");
+            const sizeWrap = document.getElementById("suCompanySizeWrap");
             if (role === "CEO") {
                 compInput.classList.remove("hidden");
+                if (sizeWrap) sizeWrap.classList.remove("hidden");
             } else {
                 compInput.classList.add("hidden");
+                if (sizeWrap) sizeWrap.classList.add("hidden");
             }
         };
 
@@ -2545,6 +2757,7 @@ HTML_TEMPLATE = r"""
             const password = document.getElementById("suPassword").value;
             const role = document.getElementById("suRole").value;
             const companyName = document.getElementById("suCompanyName").value.trim();
+            const companySize = parseInt(document.getElementById("suCompanySize").value, 10);
 
             if (!name || !email || !password) {
                 showToast("Please fill out all mandatory fields.", "error");
@@ -2552,6 +2765,10 @@ HTML_TEMPLATE = r"""
             }
             if (role === "CEO" && !companyName) {
                 showToast("Company name cannot be blank when creating a workspace.", "error");
+                return;
+            }
+            if (role === "CEO" && (!companySize || companySize < 1 || companySize > 100000)) {
+                showToast("Please enter how many people work in your company (1-100000).", "error");
                 return;
             }
 
@@ -2587,6 +2804,7 @@ HTML_TEMPLATE = r"""
                 password: document.getElementById("suPassword").value,
                 role: document.getElementById("suRole").value,
                 company_name: document.getElementById("suCompanyName").value.trim(),
+                company_size: parseInt(document.getElementById("suCompanySize").value, 10) || null,
                 company_id: document.getElementById("suCompanyId").value.trim()
             };
             if (signupData.role === "Employee" && !signupData.company_id) {
@@ -2693,6 +2911,10 @@ HTML_TEMPLATE = r"""
             document.getElementById("brandCompanyName").innerText = currentUser.company_name || "Tasko Workspace";
             document.getElementById("settingsCompanyName").value = currentUser.company_name || "MyCorp";
             document.getElementById("settingsCompanyId").value = currentUser.company_id || "";
+            const navTeams = document.getElementById("navTeams");
+            if (navTeams) navTeams.classList.toggle("hidden", currentUser.role !== "CEO");
+            const seatCard = document.getElementById("settingsSeatCard");
+            if (seatCard) seatCard.classList.toggle("hidden", currentUser.role !== "CEO");
 
             document.querySelectorAll(".ceo-only").forEach(el => el.classList.add("hidden"));
             document.getElementById("navAssign").classList.toggle("hidden", !hasPerm("assign_tasks"));
@@ -2711,12 +2933,32 @@ HTML_TEMPLATE = r"""
         // ------------------------------------------------------------------
         function flowPricing() {
             const f = currentFlow || {};
+            const seatLimit = Math.max(1, Number(flowRequestedCompanySize || f.seat_limit || f.member_count || 1));
             return {
                 perSeat: f.price_per_seat || 199,
                 company: f.company_prices || { "2-10": 499, "10-50": 699, "50-100": 899, "100-200": 1099, "200+": 1599 },
                 tiers: f.headcount_tiers || ["2-10", "10-50", "50-100", "100-200", "200+"],
-                memberCount: Math.max(1, f.member_count || 1)
+                caps: { "2-10": 10, "10-50": 50, "50-100": 100, "100-200": 200, "200+": null },
+                memberCount: Math.max(1, f.member_count || 1),
+                seatsUsed: Math.max(0, f.seats_used || 0),
+                seatLimit: seatLimit,
+                requiredTier: requiredTierFor(seatLimit, f.headcount_tiers || ["2-10", "10-50", "50-100", "100-200", "200+"])
             };
+        }
+
+        function requiredTierFor(limit, tiers) {
+            const caps = { "2-10": 10, "10-50": 50, "50-100": 100, "100-200": 200, "200+": null };
+            for (const tier of tiers) {
+                const cap = caps[tier];
+                if (cap === null || Number(limit) <= cap) return tier;
+            }
+            return tiers[tiers.length - 1];
+        }
+
+        function tierHolds(tier, limit) {
+            const caps = { "2-10": 10, "10-50": 50, "50-100": 100, "100-200": 200, "200+": null };
+            const cap = caps[tier];
+            return cap === null || Number(limit) <= cap;
         }
 
         function applyFlowUI() {
@@ -2760,6 +3002,23 @@ HTML_TEMPLATE = r"""
                 } else {
                     line.innerHTML = "You are on the <b>Free</b> plan. Tasks, AI proofs and approvals work normally; the three Flow tools are locked.";
                 }
+                const seats = Number(flow.seat_limit || 0);
+                const used = Number(flow.seats_used || 0);
+                if (seats > 0) {
+                    line.innerHTML += ` <span style="color:var(--subtext);">People limit: <b>${used} / ${seats}</b>.</span>`;
+                }
+            }
+
+            const sizeInput = document.getElementById("settingsCompanySize");
+            if (sizeInput && !sizeInput.matches(":focus")) {
+                sizeInput.value = flow.seat_limit || 1;
+            }
+            const seatUsage = document.getElementById("settingsSeatUsage");
+            if (seatUsage) {
+                seatUsage.textContent = `${Number(flow.seats_used || 0)} of ${Number(flow.seat_limit || 1)} people used. ` +
+                    (Number(flow.seat_limit || 0) <= Number(flow.seats_used || 0)
+                        ? "The workspace is full - increase the limit to let more people join."
+                        : `${Math.max(0, Number(flow.seat_limit || 0) - Number(flow.seats_used || 0))} place(s) free.`);
             }
 
             const upgradeCard = document.getElementById("flowUpgradeCard");
@@ -2792,20 +3051,27 @@ HTML_TEMPLATE = r"""
             const grid = document.getElementById("flowHeadcountGrid");
             if (!grid) return;
             const pricing = flowPricing();
-            if (!pricing.tiers.includes(flowHeadcountTier)) flowHeadcountTier = pricing.tiers[0];
+            if (!pricing.tiers.includes(flowHeadcountTier)) flowHeadcountTier = pricing.requiredTier;
+            if (!tierHolds(flowHeadcountTier, pricing.seatLimit)) flowHeadcountTier = pricing.requiredTier;
 
-            grid.innerHTML = pricing.tiers.map(tier => `
-                <button type="button" class="flow-tier ${tier === flowHeadcountTier ? "selected" : ""}" onclick="selectFlowTier('${tier}')">
+            grid.innerHTML = pricing.tiers.map(tier => {
+                const holds = flowBillingMode === "individual" || tierHolds(tier, pricing.seatLimit);
+                return `
+                <button type="button" class="flow-tier ${tier === flowHeadcountTier ? "selected" : ""} ${holds ? "" : "disabled"}"
+                    ${holds ? "" : "disabled title=\"Too small for your people limit\""} onclick="selectFlowTier('${tier}')">
                     <b>${escapeHtml(tier)}</b>
-                    <small>${flowBillingMode === "company" ? "&#8377;" + pricing.company[tier] + "/mo" : "people"}</small>
-                </button>`).join("");
+                    <small>${!holds ? "Too small" : (flowBillingMode === "company" ? "&#8377;" + pricing.company[tier] + "/mo" : "people")}</small>
+                </button>`;
+            }).join("");
 
             const individualBtn = document.getElementById("flowModeIndividual");
             const companyBtn = document.getElementById("flowModeCompany");
             if (individualBtn) individualBtn.classList.toggle("selected", flowBillingMode === "individual");
             if (companyBtn) companyBtn.classList.toggle("selected", flowBillingMode === "company");
 
-            const people = pricing.memberCount;
+            const people = flowBillingMode === "individual"
+                ? Math.max(pricing.memberCount, Number(flowRequestedCompanySize || 0))
+                : pricing.memberCount;
             const amount = flowBillingMode === "company"
                 ? pricing.company[flowHeadcountTier]
                 : people * pricing.perSeat;
@@ -2816,10 +3082,12 @@ HTML_TEMPLATE = r"""
                         <div style="font-size:0.75em; text-transform:uppercase; letter-spacing:0.06em; color:var(--subtext);">Monthly total</div>
                         <div class="flow-amount">&#8377;${Number(amount).toLocaleString("en-IN")}<span style="font-size:0.45em; color:var(--subtext); font-weight:500;"> / month</span></div>
                     </div>
-                    <div style="font-size:0.85em; color:var(--subtext); max-width:320px;">
+                    <div style="font-size:0.85em; color:var(--subtext); max-width:340px;">
                         ${flowBillingMode === "company"
-                            ? `Whole company plan for the ${escapeHtml(flowHeadcountTier)} headcount band.`
+                            ? `Whole company plan for the ${escapeHtml(flowHeadcountTier)} band. Your people limit stays at ${pricing.seatLimit}, so choose a band that can hold ${pricing.seatLimit} people.`
                             : `&#8377;${pricing.perSeat} x ${people} ${people === 1 ? "person" : "people"} (CEO included).`}
+                        ${flowBillingMode === "company" && !tierHolds(flowHeadcountTier, pricing.seatLimit)
+                            ? `<br><b style="color:#fbbf24;">Your ${pricing.seatLimit}-person limit needs the ${escapeHtml(pricing.requiredTier)} plan.</b>` : ""}
                     </div>`;
             }
             const checkoutBtn = document.getElementById("flowCheckoutBtn");
@@ -2898,7 +3166,11 @@ HTML_TEMPLATE = r"""
                 const res = await apiFetch("/api/flow/checkout", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ billing_mode: flowBillingMode, headcount_tier: flowHeadcountTier })
+                    body: JSON.stringify({
+                        billing_mode: flowBillingMode,
+                        headcount_tier: flowHeadcountTier,
+                        company_size: flowRequestedCompanySize || undefined
+                    })
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) {
@@ -2953,6 +3225,7 @@ HTML_TEMPLATE = r"""
                 }
                 currentFlow = data.flow || currentFlow;
                 pendingFlowCheckout = null;
+                flowRequestedCompanySize = null;
                 document.getElementById("flowMockCard").classList.add("hidden");
                 document.getElementById("flowUpgradeCard").classList.remove("hidden");
                 applyFlowUI();
@@ -2970,8 +3243,10 @@ HTML_TEMPLATE = r"""
 
         window.cancelFlowCheckout = function() {
             pendingFlowCheckout = null;
+            flowRequestedCompanySize = null;
             document.getElementById("flowMockCard").classList.add("hidden");
             document.getElementById("flowUpgradeCard").classList.remove("hidden");
+            applyFlowUI();
         };
 
         window.requestFlowFromCeo = async function() {
@@ -3276,6 +3551,47 @@ HTML_TEMPLATE = r"""
             }
         };
 
+        window.updateCompanySize = async function() {
+            const size = parseInt(document.getElementById("settingsCompanySize").value, 10);
+            if (!size || size < 1 || size > 100000) {
+                showToast("Enter a people limit between 1 and 100000.", "error");
+                return;
+            }
+            lockUI();
+            try {
+                showLoader("Updating people limit...");
+                const res = await apiFetch("/api/admin/update-company-size", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ company_size: size })
+                });
+                const result = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    currentFlow = result.flow || currentFlow;
+                    flowRequestedCompanySize = null;
+                    applyFlowUI();
+                    lastDataSignature = "";
+                    showToast("People limit updated.");
+                } else if (result.code === "flow_upgrade_required") {
+                    flowRequestedCompanySize = result.company_size || size;
+                    flowBillingMode = result.billing_mode || "company";
+                    flowHeadcountTier = result.required_tier || flowHeadcountTier;
+                    applyFlowUI();
+                    openFlowSection();
+                    showToast(flowBillingMode === "company"
+                        ? `${flowRequestedCompanySize} people needs the ${result.required_tier} plan. Choose it below to continue.`
+                        : `Your per-person plan needs to cover ${flowRequestedCompanySize} people. Confirm the new total below.`, "info");
+                } else {
+                    showToast(result.error || "Could not update the people limit.", "error");
+                }
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            } finally {
+                hideLoader();
+                unlockUI();
+            }
+        };
+
         async function loadPendingUsers() {
             const res = await apiFetch("/api/admin/pending-users");
             if (!res.ok) return;
@@ -3486,10 +3802,169 @@ HTML_TEMPLATE = r"""
             if (!res.ok) return;
             const data = await res.json();
             cachedEmployees = data.employees;
-            const opts = '<option value="">Select Employee</option>' + data.employees.map(e => `<option value="${escapeHtml(e.name)}">${escapeHtml(e.name)} (${escapeHtml(e.stance || e.role)})</option>`).join("");
-            document.getElementById("taskAssigneeSelect").innerHTML = opts;
-            document.getElementById("routineAssigneeSelect").innerHTML = opts;
+            refreshAssigneeSelects();
+            refreshTeamPickers();
         }
+
+        function refreshAssigneeSelects() {
+            const teamOptions = (cachedTeams || []).map(t =>
+                `<option value="team:${t.id}">Team: ${escapeHtml(t.name)} (${t.members.length} ${t.members.length === 1 ? "person" : "people"})</option>`
+            ).join("");
+            const employeeOptions = (cachedEmployees || []).map(e =>
+                `<option value="${escapeHtml(e.name)}">${escapeHtml(e.name)} (${escapeHtml(e.stance || e.role)})</option>`
+            ).join("");
+            const taskSelect = document.getElementById("taskAssigneeSelect");
+            if (taskSelect) {
+                taskSelect.innerHTML = '<option value="">Select employee or team</option>'
+                    + (teamOptions ? `<optgroup label="Teams">${teamOptions}</optgroup>` : "")
+                    + (employeeOptions ? `<optgroup label="Employees">${employeeOptions}</optgroup>` : "");
+            }
+            const routineSelect = document.getElementById("routineAssigneeSelect");
+            if (routineSelect) {
+                routineSelect.innerHTML = '<option value="">Select Employee</option>' + employeeOptions;
+            }
+        }
+
+        async function loadTeams() {
+            const res = await apiFetch("/api/teams");
+            if (!res.ok) return;
+            const data = await res.json();
+            cachedTeams = data.teams || [];
+            renderTeams(cachedTeams);
+            refreshAssigneeSelects();
+            refreshTeamPickers();
+        }
+
+        function renderTeams(teams) {
+            const list = document.getElementById("teamsList");
+            if (!list) return;
+            if (!teams || teams.length === 0) {
+                list.className = "flow-empty";
+                list.innerHTML = "No teams yet.";
+                return;
+            }
+            list.className = "";
+            list.innerHTML = teams.map(t => {
+                const manager = t.members.find(m => m.email === t.manager_email);
+                return `<div style="padding:14px 0; border-bottom:1px solid var(--border-color); display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+                    <div>
+                        <div><b>${escapeHtml(t.name)}</b> <span style="font-size:0.78em; color:var(--subtext);">(${t.members.length} ${t.members.length === 1 ? "person" : "people"})</span></div>
+                        <div style="font-size:0.82em; color:var(--subtext); margin-top:3px;">Manager: ${escapeHtml(manager ? manager.name : "None")}</div>
+                        <div style="font-size:0.82em; color:var(--subtext); margin-top:3px;">Members: ${escapeHtml(t.members.map(m => m.name).join(", ") || "None")}</div>
+                    </div>
+                    <div style="display:flex; gap:8px; align-items:flex-start;">
+                        <button type="button" onclick="editTeam(${t.id})" style="width:auto; padding:6px 14px; font-size:0.85em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none;">Edit</button>
+                        <button type="button" onclick="deleteTeam(${t.id})" style="width:auto; padding:6px 14px; font-size:0.85em; background:rgba(220,38,38,0.15); color:#f87171; border:1px solid rgba(220,38,38,0.3); box-shadow:none;">Delete</button>
+                    </div>
+                </div>`;
+            }).join("");
+        }
+
+        function refreshTeamPickers() {
+            const managerSelect = document.getElementById("teamManagerSelect");
+            const membersBox = document.getElementById("teamMembersBox");
+            if (!managerSelect || !membersBox) return;
+            const editing = (cachedTeams || []).find(t => t.id === editingTeamId) || null;
+            const selectedManager = editing ? editing.manager_email : managerSelect.value;
+            managerSelect.innerHTML = '<option value="">No manager</option>' + (cachedEmployees || []).map(e =>
+                `<option value="${escapeHtml(e.email)}" ${e.email === selectedManager ? "selected" : ""}>${escapeHtml(e.name)}</option>`
+            ).join("");
+            const checked = new Set(editing ? editing.members.map(m => m.email) : []);
+            membersBox.innerHTML = (cachedEmployees || []).map(e => `
+                <label style="display:flex; align-items:center; gap:8px;">
+                    <input type="checkbox" class="teamMemberCheck" value="${escapeHtml(e.email)}" ${checked.has(e.email) ? "checked" : ""}>
+                    <span>${escapeHtml(e.name)}</span>
+                </label>`).join("") || '<span style="color:var(--subtext);">No approved employees yet.</span>';
+        }
+
+        window.resetTeamForm = function() {
+            editingTeamId = null;
+            const nameEl = document.getElementById("teamName");
+            if (nameEl) nameEl.value = "";
+            const managerSelect = document.getElementById("teamManagerSelect");
+            if (managerSelect) managerSelect.value = "";
+            const title = document.getElementById("teamFormTitle");
+            if (title) title.textContent = "Create a team";
+            const cancel = document.getElementById("cancelTeamBtn");
+            if (cancel) cancel.style.display = "none";
+            refreshTeamPickers();
+        };
+
+        window.editTeam = function(teamId) {
+            const team = (cachedTeams || []).find(t => t.id === teamId);
+            if (!team) return;
+            editingTeamId = teamId;
+            document.getElementById("teamName").value = team.name;
+            const title = document.getElementById("teamFormTitle");
+            if (title) title.textContent = `Edit ${team.name}`;
+            const cancel = document.getElementById("cancelTeamBtn");
+            if (cancel) cancel.style.display = "inline-block";
+            refreshTeamPickers();
+            switchSection("teamsSection", document.getElementById("navTeams"));
+        };
+
+        window.saveTeam = async function() {
+            const name = document.getElementById("teamName").value.trim();
+            if (!name) {
+                showToast("Team name cannot be blank.", "error");
+                return;
+            }
+            const members = Array.from(document.querySelectorAll(".teamMemberCheck:checked")).map(el => el.value);
+            const manager = document.getElementById("teamManagerSelect").value;
+            if (members.length === 0 && !manager) {
+                showToast("Choose at least one employee for this team.", "error");
+                return;
+            }
+            showLoader("Saving team...");
+            try {
+                const res = await apiFetch("/api/teams/save", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ team_id: editingTeamId, name, manager_email: manager, members })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.error || "Could not save the team.", "error");
+                    return;
+                }
+                cachedTeams = data.teams || [];
+                renderTeams(cachedTeams);
+                refreshAssigneeSelects();
+                resetTeamForm();
+                showToast("Team saved.");
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            } finally {
+                hideLoader();
+            }
+        };
+
+        window.deleteTeam = async function(teamId) {
+            const team = (cachedTeams || []).find(t => t.id === teamId);
+            if (!confirm(`Delete team "${team ? team.name : ""}"? Employees are not removed from the workspace.`)) return;
+            showLoader("Deleting team...");
+            try {
+                const res = await apiFetch("/api/teams/delete", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ team_id: teamId })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.error || "Could not delete the team.", "error");
+                    return;
+                }
+                if (editingTeamId === teamId) resetTeamForm();
+                cachedTeams = data.teams || [];
+                renderTeams(cachedTeams);
+                refreshAssigneeSelects();
+                showToast("Team deleted.", "info");
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            } finally {
+                hideLoader();
+            }
+        };
 
         function assigneeOptions(selected) {
             const employees = (cachedEmployees || []).slice();
@@ -3502,15 +3977,17 @@ HTML_TEMPLATE = r"""
         window.createTask = async function() {
             lockUI();
             try {
+                const picked = document.getElementById("taskAssigneeSelect").value;
                 const data = {
                     title: document.getElementById("taskTitle").value.trim(),
                     description: document.getElementById("taskDescription").value.trim(),
-                    assigned_to: document.getElementById("taskAssigneeSelect").value,
+                    assigned_to: picked.startsWith("team:") ? "" : picked,
+                    team_id: picked.startsWith("team:") ? parseInt(picked.slice(5), 10) : null,
                     deadline: document.getElementById("taskDeadline").value,
                     priority: document.getElementById("taskPriority").value
                 };
-                if (!data.title || !data.assigned_to) {
-                    showToast("Please fill out task title and select an assignee.", "error");
+                if (!data.title || (!data.assigned_to && !data.team_id)) {
+                    showToast("Please fill out task title and select an employee or team.", "error");
                     return;
                 }
                 showLoader("Assigning task...");
@@ -3524,7 +4001,9 @@ HTML_TEMPLATE = r"""
                     document.getElementById("taskTitle").value = "";
                     document.getElementById("taskDescription").value = "";
                     document.getElementById("taskDeadline").value = "";
-                    showToast("Task assigned successfully!");
+                    showToast(data.team_id
+                        ? `Task assigned to ${result.assigned_count} team ${result.assigned_count === 1 ? "member" : "members"}!`
+                        : "Task assigned successfully!");
                     loadDashboardData();
                 } else {
                     showToast(result.error || "Failed to assign task", "error");
@@ -3621,6 +4100,16 @@ HTML_TEMPLATE = r"""
                 lastDataSignature = signature;
 
                 if (!uiLocked) {
+                    cachedTeams = data.teams || cachedTeams;
+                    if (isCEOUser()) {
+                        renderTeams(cachedTeams);
+                        refreshTeamPickers();
+                    }
+                    if ((hasPerm("assign_tasks") || hasPerm("config_routines") || hasPerm("handle_approvals"))
+                        && cachedEmployees.length === 0) {
+                        loadEmployeesDropdown();
+                    }
+                    refreshAssigneeSelects();
                     cachedTasks = data.tasks.filter(t => canSeeAllTasks() || t.assigned_to === currentUser.name);
                     renderTasks(cachedTasks);
 
@@ -4298,6 +4787,14 @@ def signup():
                 company_name = clean_text(data.get("company_name"), 80)
                 if not company_name:
                     return jsonify({"error": "Company name cannot be blank when creating a workspace."}), 400
+                # Only a CEO is asked how many people the company has. It sets the
+                # workspace's people limit; employees are never asked.
+                raw_size = data.get("company_size")
+                company_size = parse_int(raw_size)
+                if company_size is None:
+                    company_size = DEFAULT_SEAT_LIMIT
+                if company_size < 1 or company_size > FLOW_MAX_COMPANY_SIZE:
+                    return jsonify({"error": f"Please enter how many people work in your company (1-{FLOW_MAX_COMPANY_SIZE})."}), 400
                 company_id = ""  # created only after the email is verified
             else:
                 company_id = clean_text(data.get("company_id"), 20)
@@ -4307,6 +4804,10 @@ def signup():
                 if not ceo_row:
                     return jsonify({"error": "Invalid Workspace ID. Company does not exist."}), 404
                 company_name = ceo_row["company_name"]
+                company_size = 0
+                full = workspace_capacity_error(conn, company_id)
+                if full:
+                    return jsonify(full[2] | {"error": full[0]}), full[1]
 
             limit_error = _email_limit_error(conn, email)
             if limit_error:
@@ -4318,9 +4819,9 @@ def signup():
             verify_token = secrets.token_urlsafe(24)
             conn.execute(
                 "INSERT OR REPLACE INTO pending_signups "
-                "(email, name, password_hash, role, company_id, company_name, token_hash, code_hash, expires_at, attempts, last_sent, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
-                (email, name, generate_password_hash(password), role, company_id, company_name,
+                "(email, name, password_hash, role, company_id, company_name, company_size, token_hash, code_hash, expires_at, attempts, last_sent, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                (email, name, generate_password_hash(password), role, company_id, company_name, company_size,
                  _token_hash(verify_token), _code_hash(email, code), now_ts + EMAIL_CODE_TTL, now_ts, now_ts)
             )
             log_id = conn.execute("INSERT INTO email_log (email, ts) VALUES (?, ?)", (email, now_ts)).lastrowid
@@ -4381,13 +4882,24 @@ def email_verify():
                 }
                 _insert_or_reapply(conn, existing, fields)
                 ensure_workspace_plan(conn, company_id)
-                log_history(conn, company_id, f"Company '{company_name}' created by CEO {pend['name']}")
+                company_size = max(1, int(pend["company_size"] or 0) or DEFAULT_SEAT_LIMIT)
+                conn.execute(
+                    "UPDATE workspace_plans SET seat_limit = ?, updated_at = ? WHERE company_id = ?",
+                    (company_size, now_ts, company_id)
+                )
+                log_history(conn, company_id,
+                            f"Company '{company_name}' created by CEO {pend['name']} "
+                            f"with a {company_size}-person limit")
             else:
                 company_id = pend["company_id"]
                 ceo_row = conn.execute("SELECT company_name FROM users WHERE company_id = ? AND role = 'CEO'", (company_id,)).fetchone()
                 if not ceo_row:
                     conn.execute("DELETE FROM pending_signups WHERE email = ?", (email,))
                     return jsonify({"error": "That workspace no longer exists.", "restart": True}), 404
+                full = workspace_capacity_error(conn, company_id)
+                if full:
+                    conn.execute("DELETE FROM pending_signups WHERE email = ?", (email,))
+                    return jsonify(full[2] | {"error": full[0], "restart": True}), full[1]
                 fields = {
                     "email": email, "name": make_unique_name(conn, company_id, pend["name"], email),
                     "password_hash": pend["password_hash"], "role": "Employee", "status": "Pending",
@@ -4573,6 +5085,7 @@ def get_data():
                 (company_id,)
             ).fetchone()
             flow_requests = int(flow_row["c"] or 0)
+        teams = get_workspace_teams(conn, company_id)
 
     return jsonify({
         "tasks": tasks,
@@ -4580,6 +5093,7 @@ def get_data():
         "history": history,
         "flow": flow,
         "flow_requests": flow_requests,
+        "teams": teams,
         # Fresh copy of the caller's role/permissions, so the UI can react to
         # changes (promotion, demotion, kick) without a page reload.
         "me": {
@@ -4607,22 +5121,52 @@ def add_task():
     title = clean_text(data.get("title"), 200)
     description = clean_text(data.get("description"), 4000)
     assigned_to = clean_text(data.get("assigned_to"), 60)
+    team_id = parse_int(data.get("team_id"))
     deadline = clean_text(data.get("deadline"), 40)
     priority = data.get("priority", "Medium")
     company_id = str(user["company_id"])
 
-    if not title or not assigned_to:
-        return jsonify({"error": "Task title and assignee cannot be blank."}), 400
+    if not title:
+        return jsonify({"error": "Task title cannot be blank."}), 400
+    if not assigned_to and team_id is None:
+        return jsonify({"error": "Please choose an employee or a team to assign this task to."}), 400
     if priority not in VALID_PRIORITIES:
         return jsonify({"error": "Invalid priority."}), 400
 
+    created_at = now_local().strftime("%Y-%m-%d %H:%M")
     with get_db() as conn:
+        if team_id is not None:
+            team = conn.execute(
+                "SELECT * FROM teams WHERE id = ? AND company_id = ?", (team_id, company_id)
+            ).fetchone()
+            if not team:
+                return jsonify({"error": "That team is not in your workspace."}), 404
+            members = conn.execute(
+                "SELECT u.name FROM team_members m JOIN users u ON u.email = m.employee_email "
+                "WHERE m.team_id = ? AND m.company_id = ? AND u.status = 'Approved' ORDER BY u.name",
+                (team_id, company_id)
+            ).fetchall()
+            if not members:
+                return jsonify({"error": "That team has no approved members yet."}), 400
+            for member in members:
+                conn.execute(
+                    "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, created_at, company_id) "
+                    "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?)",
+                    (title, description, member["name"], deadline, priority, created_at, company_id)
+                )
+            log_history(
+                conn, company_id,
+                f"Task '{title}' assigned to team '{team['name']}' "
+                f"({len(members)} {'person' if len(members) == 1 else 'people'}, Deadline: {deadline or 'None'})"
+            )
+            return jsonify({"success": True, "assigned_count": len(members), "team": team["name"]})
+
         if not assignee_exists(conn, company_id, assigned_to):
             return jsonify({"error": "That employee is not in your workspace."}), 400
         conn.execute(
             "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, created_at, company_id) "
             "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?)",
-            (title, description, assigned_to, deadline, priority, now_local().strftime("%Y-%m-%d %H:%M"), company_id)
+            (title, description, assigned_to, deadline, priority, created_at, company_id)
         )
         log_history(conn, company_id, f"Task '{title}' assigned to {assigned_to} (Deadline: {deadline or 'None'})")
 
@@ -5190,6 +5734,181 @@ def update_company():
         return jsonify({"success": True})
 
 
+@app.route("/api/admin/update-company-size", methods=["POST"])
+@require_auth
+def update_company_size():
+    """The CEO can change the workspace's people limit at any time.
+
+    If a paid company plan is active and the new limit no longer fits its band,
+    the change is refused with a Flow upgrade request instead of silently
+    letting the workspace outgrow what it paid for.
+    """
+    admin = request.current_user
+    if admin["role"] != "CEO":
+        return jsonify({"error": "Only the CEO can change the people limit."}), 403
+
+    size = parse_int(get_body().get("company_size"))
+    if size is None or size < 1 or size > FLOW_MAX_COMPANY_SIZE:
+        return jsonify({"error": f"Enter a people limit between 1 and {FLOW_MAX_COMPANY_SIZE}."}), 400
+
+    company_id = str(admin["company_id"])
+    with get_db() as conn:
+        used = workspace_seat_usage(conn, company_id)
+        if size < used:
+            return jsonify({
+                "error": f"You already have {used} people in the workspace. "
+                         "Kick someone or choose a limit of at least "
+                         f"{used}."
+            }), 400
+
+        plan = ensure_workspace_plan(conn, company_id)
+        flow = flow_plan_status(conn, company_id)
+        if flow["active"] and flow["billing_mode"] == "company":
+            tier = flow["headcount_tier"]
+            if not tier_can_hold(tier, size):
+                needed = required_company_tier(size)
+                return jsonify({
+                    "error": f"{size} people needs the {needed} plan.",
+                    "code": "flow_upgrade_required",
+                    "billing_mode": "company",
+                    "required_tier": needed,
+                    "price": FLOW_COMPANY_PRICES.get(needed, 0),
+                    "company_size": size,
+                }), 402
+        if flow["active"] and flow["billing_mode"] == "individual" and size > flow["seat_limit"]:
+            return jsonify({
+                "error": f"Your per-person plan covers {flow['seat_limit']} people. "
+                         f"Upgrade to cover {size}.",
+                "code": "flow_upgrade_required",
+                "billing_mode": "individual",
+                "price": size * FLOW_PER_SEAT_PRICE,
+                "company_size": size,
+            }), 402
+
+        conn.execute(
+            "UPDATE workspace_plans SET seat_limit = ?, updated_at = ? WHERE company_id = ?",
+            (size, int(time.time()), company_id)
+        )
+        log_history(conn, company_id, f"People limit changed to {size} by CEO {admin['name']}")
+        flow = flow_plan_status(conn, company_id)
+    return jsonify({"success": True, "flow": flow, "seat_limit": size})
+
+
+# ---------------------------------------------------------------------------
+# Teams: a CEO can group employees and pick a manager. Anyone with the
+# assign_tasks permission can then assign a task to the whole team at once.
+# ---------------------------------------------------------------------------
+@app.route("/api/teams", methods=["GET"])
+@require_auth
+def list_teams():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    with get_db() as conn:
+        return jsonify({"teams": get_workspace_teams(conn, str(user["company_id"]))})
+
+
+@app.route("/api/teams/save", methods=["POST"])
+@require_auth
+def save_team():
+    admin = request.current_user
+    if admin["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    if admin["role"] != "CEO":
+        return jsonify({"error": "Only the workspace CEO can manage teams."}), 403
+
+    data = get_body()
+    name = clean_text(data.get("name"), 60)
+    team_id = parse_int(data.get("team_id"))
+    manager_email = clean_text(data.get("manager_email"), 254).lower()
+    requested = data.get("members", [])
+
+    if not name:
+        return jsonify({"error": "Team name cannot be blank."}), 400
+    if not isinstance(requested, list):
+        return jsonify({"error": "Invalid team members."}), 400
+
+    company_id = str(admin["company_id"])
+    with get_db() as conn:
+        approved = {
+            row["email"]: row["name"]
+            for row in conn.execute(
+                "SELECT email, name FROM users WHERE company_id = ? AND status = 'Approved'",
+                (company_id,)
+            ).fetchall()
+        }
+        members = [email for email in dict.fromkeys(requested)
+                   if isinstance(email, str) and email.lower() in approved]
+        members = [email.lower() for email in members]
+        if manager_email:
+            if manager_email not in approved:
+                return jsonify({"error": "The team manager must be an approved employee."}), 400
+            if manager_email not in members:
+                members.append(manager_email)
+        if not members:
+            return jsonify({"error": "Choose at least one employee for this team."}), 400
+
+        if team_id is not None:
+            team = conn.execute(
+                "SELECT * FROM teams WHERE id = ? AND company_id = ?", (team_id, company_id)
+            ).fetchone()
+            if not team:
+                return jsonify({"error": "Team not found."}), 404
+            try:
+                conn.execute(
+                    "UPDATE teams SET name = ?, manager_email = ? WHERE id = ? AND company_id = ?",
+                    (name, manager_email, team_id, company_id)
+                )
+            except sqlite3.IntegrityError:
+                return jsonify({"error": "A team with that name already exists."}), 409
+        else:
+            try:
+                team_id = conn.execute(
+                    "INSERT INTO teams (company_id, name, manager_email, created_at) VALUES (?, ?, ?, ?)",
+                    (company_id, name, manager_email, int(time.time()))
+                ).lastrowid
+            except sqlite3.IntegrityError:
+                return jsonify({"error": "A team with that name already exists."}), 409
+
+        conn.execute("DELETE FROM team_members WHERE team_id = ? AND company_id = ?", (team_id, company_id))
+        conn.executemany(
+            "INSERT INTO team_members (team_id, company_id, employee_email) VALUES (?, ?, ?)",
+            [(team_id, company_id, email) for email in members]
+        )
+        log_history(
+            conn, company_id,
+            f"Team '{name}' saved with {len(members)} {'person' if len(members) == 1 else 'people'} "
+            f"by CEO {admin['name']}"
+        )
+        teams = get_workspace_teams(conn, company_id)
+    return jsonify({"success": True, "team_id": int(team_id), "teams": teams})
+
+
+@app.route("/api/teams/delete", methods=["POST"])
+@require_auth
+def delete_team():
+    admin = request.current_user
+    if admin["role"] != "CEO":
+        return jsonify({"error": "Only the workspace CEO can manage teams."}), 403
+
+    team_id = parse_int(get_body().get("team_id"))
+    if team_id is None:
+        return jsonify({"error": "Invalid team."}), 400
+
+    company_id = str(admin["company_id"])
+    with get_db() as conn:
+        team = conn.execute(
+            "SELECT * FROM teams WHERE id = ? AND company_id = ?", (team_id, company_id)
+        ).fetchone()
+        if not team:
+            return jsonify({"error": "Team not found."}), 404
+        conn.execute("DELETE FROM team_members WHERE team_id = ? AND company_id = ?", (team_id, company_id))
+        conn.execute("DELETE FROM teams WHERE id = ? AND company_id = ?", (team_id, company_id))
+        log_history(conn, company_id, f"Team '{team['name']}' deleted by CEO {admin['name']}")
+        teams = get_workspace_teams(conn, company_id)
+    return jsonify({"success": True, "teams": teams})
+
+
 # ---------------------------------------------------------------------------
 # Flow plan: status, employee requests and provider-agnostic checkout
 # ---------------------------------------------------------------------------
@@ -5342,12 +6061,17 @@ def start_flow_checkout():
     data = get_body()
     billing_mode = data.get("billing_mode")
     headcount_tier = clean_text(data.get("headcount_tier"), 20)
+    requested_limit = parse_int(data.get("company_size"))
     if billing_mode not in ("individual", "company"):
         return jsonify({"error": "Please choose individual or company billing."}), 400
 
     try:
         with get_db() as conn:
-            checkout = create_flow_checkout(conn, user, billing_mode, headcount_tier)
+            if requested_limit is not None:
+                used = workspace_seat_usage(conn, str(user["company_id"]))
+                if requested_limit < used:
+                    return jsonify({"error": f"You already have {used} people in the workspace."}), 400
+            checkout = create_flow_checkout(conn, user, billing_mode, headcount_tier, requested_limit)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
@@ -5390,7 +6114,8 @@ def confirm_flow_checkout():
 
         expires_at = activate_flow_plan(
             conn, company_id, session["billing_mode"], session["headcount_tier"],
-            int(session["seats"]), "mock", checkout_id[:12]
+            int(session["seats"]), "mock", checkout_id[:12],
+            seat_limit=int(session["seat_limit"] or 0) or None
         )
         conn.execute(
             "UPDATE checkout_sessions SET status = 'paid', paid_at = ? WHERE id = ?",

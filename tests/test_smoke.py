@@ -49,24 +49,28 @@ def fake_email(monkeypatch):
     monkeypatch.setattr(Tasko, "send_verification_email", fake_send)
 
 
-def start_signup(client, name, email, role="CEO", company_name="Acme", company_id="", password="correct-horse-battery"):
-    return client.post("/api/signup", json={
+def start_signup(client, name, email, role="CEO", company_name="Acme", company_id="",
+                 password="correct-horse-battery", company_size=None):
+    payload = {
         "name": name,
         "email": email,
         "password": password,
         "role": role,
         "company_name": company_name,
         "company_id": company_id,
-    })
+    }
+    if company_size is not None:
+        payload["company_size"] = company_size
+    return client.post("/api/signup", json=payload)
 
 
 def verify_email(client, email, code, token):
     return client.post("/api/email/verify", json={"email": email, "code": code, "verify_token": token})
 
 
-def signup(client, name, email, role="CEO", company_name="Acme", company_id=""):
+def signup(client, name, email, role="CEO", company_name="Acme", company_id="", company_size=None):
     """Full sign-up: fill the form, then type the 6-digit code that was e-mailed."""
-    response = start_signup(client, name, email, role, company_name, company_id)
+    response = start_signup(client, name, email, role, company_name, company_id, company_size=company_size)
     assert response.status_code == 200, response.get_json()
     started = response.get_json()
     assert started["verify_required"] is True
@@ -791,3 +795,177 @@ def test_flow_payment_provider_is_abstracted(client):
                   encoding="utf-8").read()
     for marker in ("import razorpay", "import stripe", "import paypal", "from razorpay", "from stripe", "from paypal"):
         assert marker not in source.lower(), marker
+
+
+# ---------------------------------------------------------------------------
+# People limits and company size
+# ---------------------------------------------------------------------------
+def test_company_size_is_a_hard_people_limit(client):
+    ceo = signup(client, "LimitBoss", "limitboss@capacity.test", company_name="Capacity",
+                 company_size=2)
+    company_id = str(ceo["user"]["company_id"])
+
+    status = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
+    assert status["seat_limit"] == 2
+    assert status["seats_used"] == 1
+    assert status["required_tier"] == "2-10"
+
+    first = signup(client, "LimitOne", "limitone@capacity.test", role="Employee", company_id=company_id)
+    assert first["user"]["status"] == "Pending"
+
+    full = start_signup(client, "LimitTwo", "limittwo@capacity.test", role="Employee", company_id=company_id)
+    assert full.status_code == 409
+    body = full.get_json()
+    assert body["code"] == "company_full"
+    assert body["limit"] == 2
+    assert "CEO" in body["error"]
+
+    # The CEO can raise the limit later, which frees a seat immediately.
+    raised = client.post("/api/admin/update-company-size", headers=auth(ceo["token"]),
+                         json={"company_size": 3})
+    assert raised.status_code == 200, raised.get_json()
+    retried = start_signup(client, "LimitTwo", "limittwo@capacity.test", role="Employee", company_id=company_id)
+    assert retried.status_code == 200
+
+
+def test_company_checkout_rejects_a_band_below_the_people_limit(client):
+    ceo = signup(client, "BigBoss", "bigboss@capacity.test", company_name="Big Capacity",
+                 company_size=25)
+    headers = auth(ceo["token"])
+
+    too_small = client.post("/api/flow/checkout", headers=headers, json={
+        "billing_mode": "company", "headcount_tier": "2-10",
+    })
+    assert too_small.status_code == 400
+    assert "10-50" in too_small.get_json()["error"]
+
+    right_size = client.post("/api/flow/checkout", headers=headers, json={
+        "billing_mode": "company", "headcount_tier": "10-50",
+    })
+    assert right_size.status_code == 200, right_size.get_json()
+    checkout = right_size.get_json()["checkout"]
+    assert checkout["amount_paise"] == 69900
+    assert checkout["seat_limit"] == 25
+
+    confirmed = client.post("/api/flow/confirm", headers=headers, json={
+        "checkout_id": checkout["checkout_id"],
+    })
+    assert confirmed.status_code == 200
+    flow = confirmed.get_json()["flow"]
+    assert flow["headcount_tier"] == "10-50"
+    assert flow["seat_limit"] == 25
+
+
+def test_ceo_can_change_the_people_limit_and_is_asked_to_upgrade(client):
+    ceo = signup(client, "SizeBoss", "sizeboss@capacity.test", company_name="Size Co",
+                 company_size=5)
+    headers = auth(ceo["token"])
+    enable_flow(client, ceo["token"], headcount_tier="2-10")
+
+    shrunk = client.post("/api/admin/update-company-size", headers=headers, json={"company_size": 8})
+    assert shrunk.status_code == 200, shrunk.get_json()
+    assert shrunk.get_json()["flow"]["seat_limit"] == 8
+
+    upgrade = client.post("/api/admin/update-company-size", headers=headers, json={"company_size": 25})
+    assert upgrade.status_code == 402
+    assert upgrade.get_json()["code"] == "flow_upgrade_required"
+    assert upgrade.get_json()["required_tier"] == "10-50"
+
+    # Checkout can carry the bigger requested limit so the upgrade completes in one step.
+    started = client.post("/api/flow/checkout", headers=headers, json={
+        "billing_mode": "company", "headcount_tier": "10-50", "company_size": 25,
+    })
+    assert started.status_code == 200, started.get_json()
+    checkout_id = started.get_json()["checkout"]["checkout_id"]
+    assert client.post("/api/flow/confirm", headers=headers,
+                       json={"checkout_id": checkout_id}).status_code == 200
+    assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 25
+
+    # A limit below the people already inside is refused.
+    small = client.post("/api/admin/update-company-size", headers=headers, json={"company_size": 0})
+    assert small.status_code == 400
+
+    employee = signup(client, "SizeHelper", "sizehelper@capacity.test", role="Employee",
+                      company_id=str(ceo["user"]["company_id"]))
+    assert client.post("/api/admin/update-company-size", headers=auth(employee["token"]),
+                       json={"company_size": 30}).status_code == 403
+
+
+def test_individual_plan_unlocks_only_the_seats_it_pays_for(client):
+    ceo = signup(client, "SeatBoss", "seatboss@capacity.test", company_name="Seat Co",
+                 company_size=10)
+    headers = auth(ceo["token"])
+    flow = enable_flow(client, ceo["token"], billing_mode="individual")["flow"]
+    assert flow["seat_limit"] == 1
+
+    full = start_signup(client, "SeatOne", "seatone@capacity.test", role="Employee",
+                        company_id=str(ceo["user"]["company_id"]))
+    assert full.status_code == 409
+
+    upgrade = client.post("/api/admin/update-company-size", headers=headers, json={"company_size": 3})
+    assert upgrade.status_code == 402
+    assert upgrade.get_json()["billing_mode"] == "individual"
+
+    started = client.post("/api/flow/checkout", headers=headers, json={
+        "billing_mode": "individual", "company_size": 3,
+    })
+    assert started.status_code == 200, started.get_json()
+    checkout = started.get_json()["checkout"]
+    assert checkout["seats"] == 3
+    assert checkout["amount_paise"] == 59700
+
+
+# ---------------------------------------------------------------------------
+# Teams
+# ---------------------------------------------------------------------------
+def test_ceo_can_create_teams_and_assign_to_a_whole_team(client):
+    ceo = signup(client, "TeamBoss", "teamboss@teams.test", company_name="Teams")
+    company_id = str(ceo["user"]["company_id"])
+
+    members = {}
+    for suffix in ("One", "Two"):
+        email = f"team{suffix.lower()}@teams.test"
+        members[suffix] = signup(client, f"Team{suffix}", email, role="Employee", company_id=company_id)
+        approved = client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+            "email": email, "stance": "Engineering", "permissions": [],
+        })
+        assert approved.status_code == 200
+
+    created = client.post("/api/teams/save", headers=auth(ceo["token"]), json={
+        "name": "Frontend Team",
+        "manager_email": "teamone@teams.test",
+        "members": ["teamtwo@teams.test"],
+    })
+    assert created.status_code == 200, created.get_json()
+    teams = created.get_json()["teams"]
+    assert len(teams) == 1
+    team = teams[0]
+    assert team["name"] == "Frontend Team"
+    assert team["manager_email"] == "teamone@teams.test"
+    assert {m["email"] for m in team["members"]} == {"teamone@teams.test", "teamtwo@teams.test"}
+
+    assigned = client.post("/api/tasks", headers=auth(ceo["token"]), json={
+        "title": "Ship the header",
+        "description": "Both of you review it.",
+        "team_id": team["id"],
+        "priority": "High",
+    })
+    assert assigned.status_code == 200, assigned.get_json()
+    assert assigned.get_json()["assigned_count"] == 2
+
+    tasks = client.get("/api/data", headers=auth(ceo["token"])).get_json()["tasks"]
+    team_tasks = [t for t in tasks if t["title"] == "Ship the header"]
+    assert {t["assigned_to"] for t in team_tasks} == {"TeamOne", "TeamTwo"}
+
+    # Employees cannot manage teams, and teams are workspace-scoped.
+    assert client.post("/api/teams/save", headers=auth(members["One"]["token"]), json={
+        "name": "Sneaky Team", "members": ["teamone@teams.test"],
+    }).status_code == 403
+
+    other = signup(client, "OtherBoss", "otherboss@teams.test", company_name="Other Teams")
+    other_team = client.post("/api/teams/save", headers=auth(other["token"]), json={
+        "name": "Frontend Team", "members": [other["user"]["email"]],
+    })
+    assert other_team.status_code == 200
+    assert other_team.get_json()["teams"][0]["id"] != team["id"]
+    assert len(client.get("/api/teams", headers=auth(ceo["token"])).get_json()["teams"]) == 1
