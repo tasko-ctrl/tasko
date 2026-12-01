@@ -4,6 +4,7 @@ They run against a throwaway SQLite database in a temp folder, so the real
 ``tasko_data`` folder is never touched.
 """
 
+import hashlib  # noqa: E402
 import os
 import sys
 import tempfile
@@ -16,6 +17,12 @@ os.environ.pop("TWILIO_ACCOUNT_SID", None)
 os.environ.pop("TWILIO_AUTH_TOKEN", None)
 os.environ.pop("TWILIO_VERIFY_SERVICE_SID", None)
 os.environ.pop("BREVO_API_KEY", None)
+# The Flow tests talk to a fake PayU: credentials come from here, never from source.
+os.environ["FLOW_PAYMENT_PROVIDER"] = "payu"
+os.environ["PAYU_MERCHANT_KEY"] = "test-merchant-key"
+os.environ["PAYU_MERCHANT_SALT"] = "test-merchant-salt"
+os.environ["PAYU_ENV"] = "test"
+os.environ["PUBLIC_BASE_URL"] = "https://tasko.test"
 os.environ.pop("EMAIL_FROM", None)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -34,6 +41,7 @@ def client():
 
 # Every test "receives" its verification e-mails here instead of Brevo: SENT[email] = last code.
 SENT = {}
+SENT_RESET = {}  # password-reset codes
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +55,8 @@ def fake_email(monkeypatch):
         return True
 
     monkeypatch.setattr(Tasko, "send_verification_email", fake_send)
+    SENT_RESET.clear()
+    monkeypatch.setattr(Tasko, "send_reset_email", lambda email, code: SENT_RESET.__setitem__(email, code) or True)
 
 
 def start_signup(client, name, email, role="CEO", company_name="Acme", company_id="",
@@ -83,17 +93,70 @@ def auth(token):
     return {"Authorization": f"Bearer {token}"}
 
 
+PAYU_TEST_KEY = "test-merchant-key"
+PAYU_TEST_SALT = "test-merchant-salt"
+
+
+def payu_reverse_hash(fields, salt=PAYU_TEST_SALT):
+    """The exact reverse hash PayU sends with a surl/furl reply or a webhook."""
+    parts = [salt, fields.get("status", "")]
+    parts.extend(["", "", "", "", ""])
+    parts.extend([
+        fields.get("udf5", ""), fields.get("udf4", ""), fields.get("udf3", ""),
+        fields.get("udf2", ""), fields.get("udf1", ""), fields.get("email", ""),
+        fields.get("firstname", ""), fields.get("productinfo", ""), fields.get("amount", ""),
+        fields.get("txnid", ""), fields.get("key", ""),
+    ])
+    if fields.get("additional_charges"):
+        parts.insert(0, fields["additional_charges"])
+    return hashlib.sha512("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def payu_reply(checkout, status="success", amount=None, key=None, salt=None):
+    """Build a PayU-style reply for a checkout created by /api/flow/checkout."""
+    params = checkout["params"]
+    fields = {
+        "key": key if key is not None else params["key"],
+        "txnid": checkout["txnid"],
+        "amount": amount if amount is not None else params["amount"],
+        "productinfo": params["productinfo"],
+        "firstname": params["firstname"],
+        "email": params["email"],
+        "udf1": params.get("udf1", ""),
+        "udf2": params.get("udf2", ""),
+        "udf3": params.get("udf3", ""),
+        "udf4": params.get("udf4", ""),
+        "udf5": params.get("udf5", ""),
+        "status": status,
+        "mihpayid": "payu-" + checkout["txnid"],
+        "mode": "UPI",
+    }
+    fields["hash"] = payu_reverse_hash(fields, salt if salt is not None else PAYU_TEST_SALT)
+    return fields
+
+
+def deliver_payu(client, checkout, status="success", amount=None, path="/api/payu/webhook",
+                 key=None, salt=None):
+    fields = payu_reply(checkout, status=status, amount=amount, key=key, salt=salt)
+    return client.post(path, data=fields)
+
+
+def start_flow_checkout(client, token, billing_mode="company", headcount_tier="2-10", **extra):
+    body = {"billing_mode": billing_mode, "headcount_tier": headcount_tier}
+    body.update(extra)
+    return client.post("/api/flow/checkout", headers=auth(token), json=body)
+
+
 def enable_flow(client, token, billing_mode="company", headcount_tier="2-10"):
-    """Run the mock checkout to activate Flow for a workspace."""
-    started = client.post("/api/flow/checkout", headers=auth(token), json={
-        "billing_mode": billing_mode,
-        "headcount_tier": headcount_tier,
-    })
+    """Create a checkout, deliver a valid PayU success reply, and return the new status."""
+    started = start_flow_checkout(client, token, billing_mode, headcount_tier)
     assert started.status_code == 200, started.get_json()
-    checkout_id = started.get_json()["checkout"]["checkout_id"]
-    confirmed = client.post("/api/flow/confirm", headers=auth(token), json={"checkout_id": checkout_id})
-    assert confirmed.status_code == 200, confirmed.get_json()
-    return confirmed.get_json()
+    checkout = started.get_json()["checkout"]
+    delivered = deliver_payu(client, checkout)
+    assert delivered.status_code == 200, delivered.data
+    status = client.get("/api/flow/status", headers=auth(token))
+    assert status.status_code == 200, status.get_json()
+    return status.get_json()
 
 
 def test_healthz(client):
@@ -106,6 +169,13 @@ def test_landing_and_app_pages(client):
     assert client.get("/").status_code == 200
     assert client.get("/app").status_code == 200
     assert client.get("/api/does-not-exist").status_code == 404
+    # The app ships PayU's hosted-checkout form and no local simulation control.
+    page = client.get("/app").get_data(as_text=True)
+    assert "startFlowCheckout" in page
+    assert "Simulate successful payment" not in page
+    # PayU's cross-origin form POST must survive the CSP.
+    csp = client.get("/app").headers["Content-Security-Policy"]
+    assert "form-action 'self' https://test.payu.in" in csp
 
 
 def test_ceo_can_create_workspace_and_task(client):
@@ -687,41 +757,126 @@ def test_flow_checkout_prices_and_activation(client):
     assert status["flow"]["member_count"] == 1
     assert status["flow"]["price_per_seat"] == 199
     assert status["flow"]["company_prices"]["200+"] == 1599
-    assert status["flow"]["provider"] == "mock"
+    assert status["flow"]["provider"] == "payu"
+    assert status["flow"]["payment_ready"] is True
 
-    company = client.post("/api/flow/checkout", headers=headers, json={
-        "billing_mode": "company", "headcount_tier": "100-200",
-    }).get_json()["checkout"]
+    company = start_flow_checkout(client, ceo["token"], "company", "100-200").get_json()["checkout"]
     assert company["amount_paise"] == 109900
-    assert company["provider"] == "mock"
-    assert company["confirmation_mode"] == "mock"
+    assert company["provider"] == "payu"
+    assert company["action"] == "https://test.payu.in/_payment"
+    assert company["params"]["txnid"] == company["txnid"]
+    assert company["params"]["amount"] == "1099.00"
 
-    individual = client.post("/api/flow/checkout", headers=headers, json={
-        "billing_mode": "individual", "headcount_tier": "2-10",
-    }).get_json()["checkout"]
+    individual = start_flow_checkout(client, ceo["token"], "individual", "2-10").get_json()["checkout"]
     assert individual["amount_paise"] == 19900
     assert individual["seats"] == 1
 
-    bad = client.post("/api/flow/checkout", headers=headers, json={
-        "billing_mode": "company", "headcount_tier": "500+",
-    })
+    bad = start_flow_checkout(client, ceo["token"], "company", "500+")
     assert bad.status_code == 400
 
-    confirmed = client.post("/api/flow/confirm", headers=headers, json={
-        "checkout_id": individual["checkout_id"],
-    })
-    assert confirmed.status_code == 200, confirmed.get_json()
-    flow = confirmed.get_json()["flow"]
+    # PayU redirects the browser to its success URL with a signed reply.
+    confirmed = deliver_payu(client, individual, path="/api/payu/success")
+    assert confirmed.status_code == 303
+    assert confirmed.headers["Location"].startswith("https://tasko.test/app?flow=success")
+    flow = client.get("/api/flow/status", headers=headers).get_json()["flow"]
     assert flow["active"] is True and flow["tier"] == "flow"
     assert flow["billing_mode"] == "individual"
     assert flow["plan_expires_at"] > int(_time.time())
 
-    # A checkout can only be confirmed once.
-    again = client.post("/api/flow/confirm", headers=headers, json={"checkout_id": individual["checkout_id"]})
-    assert again.status_code == 409
+    # A replayed webhook for the same payment must not extend the plan again.
+    first_expiry = flow["plan_expires_at"]
+    replay = deliver_payu(client, individual)
+    assert replay.status_code == 200
+    assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["plan_expires_at"] == first_expiry
 
     unlocked = client.post("/api/chat", headers=headers, json={"text": "Flow is on"})
     assert unlocked.status_code == 200
+
+
+def test_early_renewal_adds_thirty_days_to_the_existing_expiry(client):
+    ceo = signup(client, "RenewBoss", "renewboss@flow.test", company_name="Renew Co")
+    headers = auth(ceo["token"])
+    first = enable_flow(client, ceo["token"])["flow"]
+    first_expiry = int(first["plan_expires_at"])
+
+    checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
+    assert deliver_payu(client, checkout).status_code == 200
+    renewed = client.get("/api/flow/status", headers=headers).get_json()["flow"]
+    assert int(renewed["plan_expires_at"]) == first_expiry + Tasko.FLOW_PLAN_DAYS * 86400
+
+
+def test_per_seat_alias_is_accepted(client):
+    ceo = signup(client, "SeatAlias", "seatalias@flow.test", company_name="Seat Alias")
+    checkout = start_flow_checkout(client, ceo["token"], "per_seat", "2-10")
+    assert checkout.status_code == 200, checkout.get_json()
+    body = checkout.get_json()["checkout"]
+    assert body["billing_mode"] == "individual"
+    assert body["amount_paise"] == 19900
+
+
+def test_payu_rejects_a_tampered_hash(client):
+    ceo = signup(client, "BadHash", "badhash@flow.test", company_name="Bad Hash")
+    checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
+
+    forged = payu_reply(checkout)
+    forged["hash"] = "0" * 128
+    rejected = client.post("/api/payu/webhook", data=forged)
+    assert rejected.status_code == 400
+    flow = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
+    assert flow["active"] is False and flow["tier"] == "free"
+
+    # Wrong salt (the only secret that can produce a valid hash) is also refused.
+    wrong_salt = deliver_payu(client, checkout, salt="not-the-salt")
+    assert wrong_salt.status_code == 400
+    assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is False
+
+
+def test_payu_amount_mismatch_never_activates(client):
+    ceo = signup(client, "CheapPay", "cheappay@flow.test", company_name="Cheap Pay")
+    checkout = start_flow_checkout(client, ceo["token"], "company", "2-10").get_json()["checkout"]
+
+    # Valid hash, but the payer claims a smaller amount: never activate.
+    underpaid = deliver_payu(client, checkout, amount="1.00")
+    assert underpaid.status_code == 400
+    flow = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
+    assert flow["active"] is False
+
+    with Tasko.get_db() as conn:
+        row = conn.execute("SELECT status FROM checkout_sessions WHERE payu_txnid = ?",
+                           (checkout["txnid"],)).fetchone()
+    assert row["status"] == "failed"
+
+
+def test_payu_failure_and_cancel_do_not_activate_flow(client):
+    ceo = signup(client, "CancelPay", "cancelpay@flow.test", company_name="Cancel Pay")
+    headers = auth(ceo["token"])
+
+    for payu_status in ("failure", "cancel", "pending"):
+        checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
+        reply = deliver_payu(client, checkout, status=payu_status)
+        assert reply.status_code == 200
+        flow = client.get("/api/flow/status", headers=headers).get_json()["flow"]
+        assert flow["active"] is False, payu_status
+        assert flow["tier"] == "free"
+
+    # A pending reply leaves the checkout pending; failure/cancel end it.
+    with Tasko.get_db() as conn:
+        statuses = [row["status"] for row in conn.execute(
+            "SELECT status FROM checkout_sessions WHERE company_id = ? ORDER BY created_at",
+            (str(ceo["user"]["company_id"]),)
+        ).fetchall()]
+    assert "failed" in statuses
+
+
+def test_payu_mode_mismatch_cannot_activate(client, monkeypatch):
+    ceo = signup(client, "ModePay", "modepay@flow.test", company_name="Mode Pay")
+    checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
+
+    # A sandbox payment must never unlock a live plan.
+    monkeypatch.setattr(Tasko, "PAYU_ENV", "live")
+    rejected = deliver_payu(client, checkout)
+    assert rejected.status_code == 409
+    assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is False
 
 
 def test_employee_can_request_the_ceo_to_pay(client):
@@ -788,12 +943,76 @@ def test_expired_flow_plan_locks_the_features_again(client):
     assert client.post("/api/chat", headers=auth(ceo["token"]), json={"text": "hi"}).status_code == 402
 
 
-def test_flow_payment_provider_is_abstracted(client):
-    # The mock provider is the default; no gateway SDK or credentials are required.
-    assert Tasko.FLOW_PAYMENT_PROVIDER == "mock"
+def test_payu_json_webhook_is_accepted(client):
+    """PayU docs disagree on form vs JSON webhooks, so both are supported."""
+    ceo = signup(client, "JsonPay", "jsonpay@flow.test", company_name="Json Pay")
+    checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
+    fields = payu_reply(checkout)
+    delivered = client.post("/api/payu/webhook", json=fields)
+    assert delivered.status_code == 200, delivered.data
+    assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is True
+
+
+def test_payu_hash_formulas_match_payu_documentation():
+    """Literal strings from PayU's docs, independent of the implementation helpers."""
+    salt = "abc123salt"
+    key = "merchantKey"
+    product = "Tasko Flow - per-seat - 30 days"
+    params = {
+        "key": key, "txnid": "TF123", "amount": "199.00", "productinfo": product,
+        "firstname": "Asha", "email": "asha@example.com",
+        "udf1": "tasko-flow", "udf2": "individual", "udf3": "", "udf4": "1", "udf5": "1",
+    }
+    request_string = (
+        "merchantKey|TF123|199.00|Tasko Flow - per-seat - 30 days|Asha|asha@example.com"
+        "|tasko-flow|individual||1|1||||||abc123salt"
+    )
+    assert Tasko.payu_request_hash(params, salt) == \
+        hashlib.sha512(request_string.encode("utf-8")).hexdigest()
+
+    reply = {
+        "status": "success", "udf1": "tasko-flow", "udf2": "individual", "udf3": "",
+        "udf4": "1", "udf5": "1", "email": "asha@example.com", "firstname": "Asha",
+        "productinfo": product, "amount": "199.00", "txnid": "TF123", "key": key,
+    }
+    response_string = (
+        "abc123salt|success||||||1|1||individual|tasko-flow|asha@example.com|Asha"
+        "|Tasko Flow - per-seat - 30 days|199.00|TF123|merchantKey"
+    )
+    assert Tasko.payu_response_hash(reply, salt) == \
+        hashlib.sha512(response_string.encode("utf-8")).hexdigest()
+
+    # additional_charges is prefixed to the reverse hash when PayU posts it.
+    reply["additional_charges"] = "12.50"
+    assert Tasko.payu_response_hash(reply, salt) == \
+        hashlib.sha512(("12.50|" + response_string).encode("utf-8")).hexdigest()
+
+    assert Tasko.paise_to_payu_amount(109900) == "1099.00"
+    assert Tasko.payu_amount_to_paise("1099.00") == 109900
+    assert Tasko.payu_amount_to_paise("1099") == 109900
+    assert Tasko.payu_amount_to_paise("1099.001") is None
+
+
+def test_legal_pages_are_public(client):
+    for path, needle in (("/terms", "Terms of Service"),
+                         ("/privacy", "Privacy Policy"),
+                         ("/refund", "Refunds")):
+        page = client.get(path)
+        assert page.status_code == 200, path
+        assert needle in page.get_data(as_text=True), path
+
+
+def test_flow_uses_payu_and_keeps_secrets_out_of_source(client):
+    assert Tasko.FLOW_PAYMENT_PROVIDER == "payu"
+    assert Tasko.PAYU_ENV == "test"
+    assert "test-merchant-salt" not in open(
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Tasko.py"),
+        encoding="utf-8"
+    ).read()
     source = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Tasko.py"),
                   encoding="utf-8").read()
-    for marker in ("import razorpay", "import stripe", "import paypal", "from razorpay", "from stripe", "from paypal"):
+    for marker in ("import razorpay", "import stripe", "import paypal", "from razorpay",
+                   "from stripe", "from paypal", "test-merchant-key"):
         assert marker not in source.lower(), marker
 
 
@@ -839,19 +1058,14 @@ def test_company_checkout_rejects_a_band_below_the_people_limit(client):
     assert too_small.status_code == 400
     assert "10-50" in too_small.get_json()["error"]
 
-    right_size = client.post("/api/flow/checkout", headers=headers, json={
-        "billing_mode": "company", "headcount_tier": "10-50",
-    })
+    right_size = start_flow_checkout(client, ceo["token"], "company", "10-50")
     assert right_size.status_code == 200, right_size.get_json()
     checkout = right_size.get_json()["checkout"]
     assert checkout["amount_paise"] == 69900
     assert checkout["seat_limit"] == 25
 
-    confirmed = client.post("/api/flow/confirm", headers=headers, json={
-        "checkout_id": checkout["checkout_id"],
-    })
-    assert confirmed.status_code == 200
-    flow = confirmed.get_json()["flow"]
+    assert deliver_payu(client, checkout).status_code == 200
+    flow = client.get("/api/flow/status", headers=headers).get_json()["flow"]
     assert flow["headcount_tier"] == "10-50"
     assert flow["seat_limit"] == 25
 
@@ -872,13 +1086,10 @@ def test_ceo_can_change_the_people_limit_and_is_asked_to_upgrade(client):
     assert upgrade.get_json()["required_tier"] == "10-50"
 
     # Checkout can carry the bigger requested limit so the upgrade completes in one step.
-    started = client.post("/api/flow/checkout", headers=headers, json={
-        "billing_mode": "company", "headcount_tier": "10-50", "company_size": 25,
-    })
+    started = start_flow_checkout(client, ceo["token"], "company", "10-50", company_size=25)
     assert started.status_code == 200, started.get_json()
-    checkout_id = started.get_json()["checkout"]["checkout_id"]
-    assert client.post("/api/flow/confirm", headers=headers,
-                       json={"checkout_id": checkout_id}).status_code == 200
+    checkout = started.get_json()["checkout"]
+    assert deliver_payu(client, checkout).status_code == 200
     assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 25
 
     # A limit below the people already inside is refused.
@@ -969,3 +1180,170 @@ def test_ceo_can_create_teams_and_assign_to_a_whole_team(client):
     assert other_team.status_code == 200
     assert other_team.get_json()["teams"][0]["id"] != team["id"]
     assert len(client.get("/api/teams", headers=auth(ceo["token"])).get_json()["teams"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Payments fail closed without PayU config, proof photos, AI allowance, password reset
+# ---------------------------------------------------------------------------
+def test_flow_payments_require_configuration_and_cannot_be_bypassed(client, monkeypatch):
+    import subprocess
+    code = ("import os,tempfile;os.environ['DATA_DIR']=tempfile.mkdtemp();"
+            "os.environ.pop('FLOW_PAYMENT_PROVIDER',None);import Tasko;"
+            "print(Tasko.FLOW_PAYMENT_PROVIDER)")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+    env.pop("FLOW_PAYMENT_PROVIDER", None)
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
+                         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert out.stdout.strip().splitlines()[-1] == "payu", out.stderr[-400:]
+
+    ceo = signup(client, "Cheap", "cheap@pay.test", company_name="Free Co")
+
+    # Provider explicitly switched off.
+    monkeypatch.setattr(Tasko, "FLOW_PAYMENT_PROVIDER", "none")
+    assert start_flow_checkout(client, ceo["token"]).status_code == 503
+
+    # Missing salt must fail closed with a clear code instead of a broken payment page.
+    monkeypatch.setattr(Tasko, "FLOW_PAYMENT_PROVIDER", "payu")
+    monkeypatch.setattr(Tasko, "PAYU_MERCHANT_SALT", "")
+    missing = start_flow_checkout(client, ceo["token"])
+    assert missing.status_code == 503
+    assert missing.get_json()["code"] == "payu_not_configured"
+
+    # The old free "confirm" endpoint is gone.
+    assert client.post("/api/flow/confirm", headers=auth(ceo["token"]),
+                       json={"checkout_id": "anything"}).status_code == 404
+    assert client.post("/api/chat", headers=auth(ceo["token"]), json={"text": "hi"}).status_code == 402
+
+
+def test_payu_mode_alias_is_supported():
+    """Railway users often name the variable PAYU_MODE; it must work like PAYU_ENV."""
+    import subprocess
+    code = ("import os,tempfile;os.environ['DATA_DIR']=tempfile.mkdtemp();"
+            "os.environ.pop('PAYU_ENV',None);os.environ['PAYU_MODE']='live';"
+            "import Tasko;print(Tasko.PAYU_ENV)")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+    env.pop("PAYU_ENV", None)
+    env["PAYU_MODE"] = "live"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
+                         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert out.stdout.strip().splitlines()[-1] == "live", out.stderr[-400:]
+
+
+def test_big_proof_photos_are_shrunk_and_stored_as_jpeg(client, monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    monkeypatch.setattr(Tasko, "client", _fake_gemini())
+    employee, task_id, _small = _employee_task(client, "S")
+    buf = io.BytesIO()
+    Image.new("RGBA", (3200, 2400), (200, 30, 30, 255)).save(buf, format="PNG")
+    big = base64.b64encode(buf.getvalue()).decode()
+    response = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json={"task_id": task_id, "image": big})
+    assert response.status_code == 200, response.get_json()
+    stored = client.get(f"/api/tasks/proof/{task_id}", headers=auth(employee["token"]))
+    assert stored.status_code == 200 and stored.mimetype == "image/jpeg"
+    with Image.open(io.BytesIO(stored.data)) as img:
+        assert img.format == "JPEG" and max(img.size) <= Tasko.PROOF_MAX_SIDE
+    assert len(stored.data) < len(buf.getvalue())
+
+
+def test_old_proof_photos_are_deleted(monkeypatch):
+    import time as _time
+
+    old_file = os.path.join(Tasko.PROOFS_DIR, "old_proof_test.jpg")
+    new_file = os.path.join(Tasko.PROOFS_DIR, "new_proof_test.jpg")
+    for path in (old_file, new_file):
+        with open(path, "wb") as f:
+            f.write(b"x")
+    ancient = _time.time() - 200 * 86400
+    os.utime(old_file, (ancient, ancient))
+    monkeypatch.setattr(Tasko, "PROOF_RETENTION_DAYS", 90)
+    assert Tasko.cleanup_old_proofs(force=True) >= 1
+    assert not os.path.exists(old_file) and os.path.exists(new_file)
+    os.remove(new_file)
+
+
+def test_daily_ai_allowance_is_enforced_and_failures_are_refunded(client, monkeypatch):
+    class Rejecting:
+        class models:
+            @staticmethod
+            def generate_content(**kwargs):
+                class R:
+                    parsed = type("P", (), {"model_dump": lambda self: {"passed": False, "reason": "Not done."}})()
+                return R()
+
+    monkeypatch.setattr(Tasko, "AI_DAILY_LIMIT", 1)
+    employee, task_id, image = _employee_task(client, "L")
+    body = {"task_id": task_id, "image": image, "mime_type": "image/jpeg"}
+
+    # An AI outage must not use up the allowance...
+    monkeypatch.setattr(Tasko, "client", _fake_gemini(fail_models=set(Tasko.GEMINI_MODELS), error="500 internal"))
+    assert client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json=body).status_code in (502, 503)
+    # ...so the next real check still works (and is rejected, so the task stays open)...
+    monkeypatch.setattr(Tasko, "client", Rejecting())
+    first = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json=body)
+    assert first.status_code == 200 and first.get_json()["status"] == "Failed"
+    # ...and the one after that hits the daily limit.
+    Tasko._rate_hits.clear()
+    second = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json=body)
+    assert second.status_code == 429 and "AI proof checks" in second.get_json()["error"]
+
+
+def _forgot(client, email):
+    return client.post("/api/password/forgot", json={"email": email})
+
+
+def _reset(client, email, code, new_password="brand-new-password-9"):
+    return client.post("/api/password/reset", json={"email": email, "code": code, "new_password": new_password})
+
+
+def test_forgot_password_full_flow_revokes_old_sessions(client):
+    ceo = signup(client, "Pat", "pat@reset.test", company_name="Reset Co")
+    company_id = str(ceo["user"]["company_id"])
+    old_token = ceo["token"]
+
+    assert _forgot(client, "pat@reset.test").status_code == 200
+    code = SENT_RESET["pat@reset.test"]
+    assert len(code) == 6
+    wrong = "000000" if code != "000000" else "111111"
+    bad = _reset(client, "pat@reset.test", wrong)
+    assert bad.status_code == 400 and "4 tries left" in bad.get_json()["error"]
+    assert _reset(client, "pat@reset.test", code, new_password="short").status_code == 400  # weak password does not burn the code
+
+    done = _reset(client, "pat@reset.test", code)
+    assert done.status_code == 200
+    assert client.get("/api/data", headers=auth(done.get_json()["token"])).status_code == 200  # signed in right away
+    assert client.get("/api/data", headers=auth(old_token)).status_code == 401  # old sessions are dead
+    assert client.post("/api/login", json={"email": "pat@reset.test", "password": "correct-horse-battery", "company_id": company_id}).status_code == 401
+    assert client.post("/api/login", json={"email": "pat@reset.test", "password": "brand-new-password-9", "company_id": company_id}).status_code == 200
+    assert _reset(client, "pat@reset.test", code).status_code == 400  # a code works only once
+
+
+def test_forgot_password_does_not_reveal_which_emails_exist(client):
+    unknown = _forgot(client, "nobody@reset.test")
+    assert unknown.status_code == 200 and "nobody@reset.test" not in SENT_RESET
+    signup(client, "Quin", "quin@reset.test", company_name="Q Co")
+    known = _forgot(client, "quin@reset.test")
+    assert known.status_code == 200 and known.get_json() == unknown.get_json()
+    assert "quin@reset.test" in SENT_RESET
+
+
+def test_forgot_password_cooldown_lockout_and_kicked_users(client):
+    ceo = signup(client, "Rae", "rae@reset.test", company_name="Rae Co")
+    company_id = str(ceo["user"]["company_id"])
+    _forgot(client, "rae@reset.test")
+    first_code = SENT_RESET["rae@reset.test"]
+    _forgot(client, "rae@reset.test")  # inside the 60 s cooldown: no second e-mail, same code stays valid
+    assert SENT_RESET["rae@reset.test"] == first_code
+
+    wrong = "000000" if first_code != "000000" else "111111"
+    for _ in range(5):
+        _reset(client, "rae@reset.test", wrong)
+    assert _reset(client, "rae@reset.test", first_code).status_code in (400, 429)  # locked after 5 wrong tries
+
+    signup(client, "Sam", "sam@reset.test", role="Employee", company_id=company_id)
+    assert client.post("/api/admin/kick-employee", headers=auth(ceo["token"]), json={"email": "sam@reset.test"}).status_code == 200
+    assert _forgot(client, "sam@reset.test").status_code == 200
+    assert "sam@reset.test" not in SENT_RESET  # removed members get no reset e-mail

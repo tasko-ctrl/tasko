@@ -14,6 +14,9 @@ mandatory e-mail verification (6-digit code via Brevo) and optional Twilio phone
 - Workspace chat with incremental polling
 - Activity log, employee role/permission editing, kick (with re-apply support)
 - Sign-up requires a 6-digit code e-mailed through Brevo (no account exists until it is entered)
+- Forgot password: e-mailed 6-digit code, then a new password; all old sessions are logged out
+- Proof photos are shrunk (max 1600 px) and deleted after `PROOF_RETENTION_DAYS` (default 90)
+- Daily AI allowance per workspace (`AI_DAILY_LIMIT` 100 Free, `AI_DAILY_LIMIT_FLOW` 500) and one app-wide cap (`AI_GLOBAL_DAILY_LIMIT` 2000); failed AI calls are refunded
 - Optional SMS phone verification through Twilio Verify
 - Downloadable product documentation, linked from the app and landing page
 - Free vs **Flow** plan: tasks, AI proofs and approvals are always free; Flow unlocks
@@ -70,11 +73,43 @@ tick its members. Anyone with the `assign_tasks` permission can then choose a te
 **Assign Task**; the task is created for every approved member at once. Team management
 is intentionally CEO-only, but no Flow plan is required to use teams or assign tasks.
 
-Payments are deliberately provider-agnostic. `FLOW_PAYMENT_PROVIDER=mock` (the default)
-uses a local test checkout: no gateway SDK, no credentials and no card is charged. To plug
-in a real provider later, create its order inside `create_flow_checkout()`, return its
-checkout link to the browser, and have its signed webhook call `activate_flow_plan(...)`.
-Gating on the backend returns HTTP `402` with `{"code": "flow_required", ...}`.
+Payments use **PayU India's hosted checkout** (form POST to PayU, SHA-512 hashes). Nothing
+is simulated: the "mock" provider was removed because it unlocked Flow without money.
+The server prices every order from the pricing table above and the workspace's people
+limit; browsers never send an amount. Flow activates only after PayU's signed success
+reply is verified and the paid amount matches the stored order. A failed, cancelled or
+pending payment never activates Flow, and duplicate callbacks (sURL + webhook + retries)
+extend the plan at most once per PayU transaction.
+
+PayU configuration (set in Railway, never in source):
+
+| Variable | Purpose |
+| --- | --- |
+| `PAYU_MERCHANT_KEY` | Merchant Key from the PayU dashboard (test and live differ) |
+| `PAYU_MERCHANT_SALT` | Merchant Salt. **Secret** - treat it like a password |
+| `PAYU_ENV` | `test` (default, uses `test.payu.in`) or `live` (uses `secure.payu.in`); `PAYU_MODE` works as an alias |
+| `PUBLIC_BASE_URL` | Public HTTPS origin, e.g. `https://taskoworkspace.up.railway.app` |
+| `FLOW_PAYMENT_PROVIDER` | `payu` (default); set `none` to disable Flow purchases |
+| `PAYU_BASE_URL` | Optional override of the gateway origin (local testing/tunnel) |
+
+Setup checklist:
+
+1. In the PayU dashboard, copy the **test** Merchant Key and Salt (live credentials are
+   separate and require PayU KYC/activation).
+2. Add the variables above to Railway (and locally to `.env`).
+3. Optional but recommended: in the PayU dashboard create a webhook pointing at
+   `https://<your-domain>/api/payu/webhook`. The per-transaction success/failure URLs are
+   generated automatically from `PUBLIC_BASE_URL`; the webhook is a second, independent
+   confirmation path.
+4. Use PayU's sandbox test payment details to run one end-to-end purchase, then flip
+   `PAYU_ENV=live` (and the live key/salt) when your account is approved.
+
+If the key, salt or public URL is missing, the API refuses to create a checkout with HTTP
+`503` and `{"code": "payu_not_configured", ...}`, and the Flow page disables the button.
+PayU's reverse hash is checked with a constant-time comparison, the transaction must be in
+the same mode (test/live) as the checkout, and the paid amount must match the server-side
+price to the paisa. Gating on the backend returns HTTP `402` with
+`{"code": "flow_required", ...}`.
 
 ## Run locally
 
@@ -108,7 +143,10 @@ Environment variables are documented in `.env.example`. Do not commit `.env`.
 3. Set `DATA_DIR=/data` (the SQLite database, `secret.key` and `proofs/` live there).
 4. Set `SECRET_KEY`, `GEMINI_API_KEY`, `BREVO_API_KEY` and `EMAIL_FROM`, etc.
    Without the two Brevo variables nobody can sign up (the app shows a clear message).
-5. Health check path: `/healthz`.
+5. For Flow payments set `PAYU_MERCHANT_KEY`, `PAYU_MERCHANT_SALT`, `PAYU_ENV` and
+   `PUBLIC_BASE_URL=https://<your-service>.up.railway.app`, then create the PayU webhook
+   at `https://<your-service>.up.railway.app/api/payu/webhook`.
+6. Health check path: `/healthz`.
 
 `Procfile` runs `gunicorn Tasko:app --workers 2 --threads 4`.
 
@@ -131,6 +169,8 @@ Back up the whole `DATA_DIR` volume. SQLite runs in WAL mode; copy the `.db`,
 | POST | `/api/email/verify` | check the code, create the account, return the login token |
 | POST | `/api/email/resend` | send a new code (60 s cooldown, 5 per hour per address) |
 | POST | `/api/login` | email + password + Workspace ID (also resumes an unfinished verification) |
+| POST | `/api/password/forgot` | e-mail a reset code (same answer whether or not the account exists) |
+| POST | `/api/password/reset` | code + new password; signs the user in and revokes older sessions |
 | GET | `/api/data` | tasks, routines, history for the caller |
 | POST | `/api/tasks`, `/api/tasks/update`, `/api/tasks/delete` | manage tasks |
 | POST | `/api/tasks/verify-proof` | upload an image for AI verification |
@@ -145,8 +185,10 @@ Back up the whole `DATA_DIR` volume. SQLite runs in WAL mode; copy the `.db`,
 | GET | `/api/flow/status` | current plan, pricing, people limit and the caller's request state |
 | POST | `/api/flow/request` | employee asks the CEO to buy Flow |
 | GET / POST | `/api/flow/requests`, `/api/flow/requests/resolve` | CEO's request inbox |
-| POST | `/api/flow/checkout` | create a provider-agnostic checkout (CEO) |
-| POST | `/api/flow/confirm` | mock confirmation; activates Flow (CEO) |
+| POST | `/api/flow/checkout` | server-priced PayU checkout form (CEO) |
+| GET | `/api/flow/checkout/<id>` | poll one checkout's status after returning from PayU |
+| POST | `/api/payu/success`, `/api/payu/failure` | PayU browser callbacks (hash-verified) |
+| POST | `/api/payu/webhook` | PayU dashboard webhook (same verification, idempotent) |
 | GET/POST | `/api/phone/*` | Twilio Verify flow (admin endpoints require approval) |
 
 ## Tests
@@ -158,8 +200,9 @@ pytest -q
 
 ## Known limitations / next steps
 
-- Accounts created before e-mail verification existed were not verified. There is no
-  password reset yet; it can reuse the same code flow.
+- Accounts created before e-mail verification existed were not verified.
+- Rate limits are kept in memory per worker; move them to Redis if you scale out.
+- There is no automatic backup: copy the whole `DATA_DIR` volume on a schedule.
 - Brevo can only send from an address you verified. Without your own domain, mail from a
   free address (e.g. Gmail) may land in spam; add a custom domain before a public launch.
 - SQLite is fine for small teams. The workspace refresh polls `/api/data`; if a

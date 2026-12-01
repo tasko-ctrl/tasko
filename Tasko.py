@@ -15,13 +15,15 @@ import time
 from collections import defaultdict, deque
 from contextlib import contextmanager
 from functools import wraps
+from urllib.parse import urlencode, urlsplit
 
 import jwt
 import requests
-from flask import Flask, jsonify, request, render_template, render_template_string, send_file
+from flask import Flask, jsonify, redirect, request, render_template, render_template_string, send_file
 from google import genai
 from google.genai import types
 from PIL import Image, ImageDraw
+from PIL import ImageOps
 from pydantic import BaseModel, Field
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -165,7 +167,7 @@ except ValueError:
     SMS_DAILY_LIMIT = 200
 PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
 
-# --- Flow plan (structure only: no payment gateway SDK or credentials are wired in yet) ---
+# --- Flow plan (paid through PayU India's hosted checkout) ---
 # Flow unlocks three workspace features. Free workspaces keep tasks, proofs, approvals,
 # activity logs and employee management basics.
 FLOW_GATED_FEATURES = {
@@ -192,12 +194,93 @@ FLOW_TIER_MAX_SEATS = {
 }
 FLOW_MAX_COMPANY_SIZE = 100000
 DEFAULT_SEAT_LIMIT = 10          # used only for old workspaces that never chose a size
-FLOW_PER_SEAT_PRICE = 199        # individual monthly price in rupees, per person (CEO included)
+FLOW_PER_SEAT_PRICE = 199        # per-seat monthly price in rupees, per person (CEO included)
 FLOW_PLAN_DAYS = 30              # a confirmed Flow plan runs for 30 days
-FLOW_CHECKOUT_TTL = 30 * 60      # a mock checkout must be confirmed within 30 minutes
-# "mock" is the built-in testing provider. A real gateway is plugged in later by
-# extending create_flow_checkout()/confirm_flow_checkout(); no gateway SDK is imported here.
-FLOW_PAYMENT_PROVIDER = (os.environ.get("FLOW_PAYMENT_PROVIDER") or "mock").strip().lower()
+FLOW_CHECKOUT_TTL = 2 * 60 * 60  # how long a PayU checkout stays usable (a paid one is always honoured)
+
+# "payu" is the only real provider. Set FLOW_PAYMENT_PROVIDER=none to switch Flow
+# purchases off completely (the app still runs; upgrades return a clear 503).
+# The legacy "mock" provider was removed on purpose: it unlocked Flow without money.
+FLOW_PAYMENT_PROVIDER = (os.environ.get("FLOW_PAYMENT_PROVIDER") or "payu").strip().lower()
+if FLOW_PAYMENT_PROVIDER in ("", "payu", "payuindia"):
+    FLOW_PAYMENT_PROVIDER = "payu"
+elif FLOW_PAYMENT_PROVIDER in ("none", "off", "disabled"):
+    FLOW_PAYMENT_PROVIDER = "none"
+else:
+    # Anything else (including the old "mock") is refused rather than silently
+    # enabling a free upgrade path.
+    print(f"WARNING: unknown FLOW_PAYMENT_PROVIDER '{FLOW_PAYMENT_PROVIDER}' - Flow payments are disabled.",
+          flush=True)
+    FLOW_PAYMENT_PROVIDER = "none"
+
+# --- PayU India configuration (hosted checkout: form POST + SHA-512 hashes) ---
+# Get the Key and Salt from the PayU dashboard. Test and live use DIFFERENT pairs.
+# NEVER put real keys or the salt in this file or in git - use Railway variables.
+PAYU_MERCHANT_KEY = (os.environ.get("PAYU_MERCHANT_KEY") or "").strip()
+PAYU_MERCHANT_SALT = (os.environ.get("PAYU_MERCHANT_SALT") or "").strip()
+# PAYU_MODE is accepted as an alias because some dashboards label it that way.
+_payu_env_raw = (os.environ.get("PAYU_ENV") or os.environ.get("PAYU_MODE") or "test").strip().lower()
+if _payu_env_raw in ("live", "prod", "production"):
+    PAYU_ENV = "live"
+elif _payu_env_raw in ("test", "sandbox", "stage", "staging"):
+    PAYU_ENV = "test"
+else:
+    PAYU_ENV = "test"
+    print(f"WARNING: PAYU_ENV/PAYU_MODE '{_payu_env_raw}' is not test/live - defaulting to test.", flush=True)
+PAYU_BASE_URLS = {"test": "https://test.payu.in", "live": "https://secure.payu.in"}
+# Optional override (e.g. a local faked gateway). Must include the scheme.
+PAYU_BASE_URL = (os.environ.get("PAYU_BASE_URL") or "").strip().rstrip("/")
+
+# Public origin used for PayU's success/failure URLs. On Railway, RAILWAY_PUBLIC_DOMAIN
+# is filled in automatically; PUBLIC_BASE_URL overrides it (custom domain, local tunnel).
+PUBLIC_BASE_URL = (os.environ.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+if not PUBLIC_BASE_URL:
+    _railway_domain = (os.environ.get("RAILWAY_PUBLIC_DOMAIN") or "").strip().strip("/")
+    if _railway_domain:
+        PUBLIC_BASE_URL = (_railway_domain if _railway_domain.startswith(("http://", "https://"))
+                           else "https://" + _railway_domain)
+if PUBLIC_BASE_URL and not PUBLIC_BASE_URL.startswith(("http://", "https://")):
+    PUBLIC_BASE_URL = "https://" + PUBLIC_BASE_URL
+
+
+def payu_config_error():
+    """Return a human-readable reason Flow payments cannot run right now, or None."""
+    if FLOW_PAYMENT_PROVIDER != "payu":
+        return "Flow payments are switched off on this deployment."
+    if not PAYU_MERCHANT_KEY:
+        return "PayU is not configured: PAYU_MERCHANT_KEY is missing."
+    if not PAYU_MERCHANT_SALT:
+        return "PayU is not configured: PAYU_MERCHANT_SALT is missing."
+    if not PUBLIC_BASE_URL:
+        return ("PayU is not configured: PUBLIC_BASE_URL (or RAILWAY_PUBLIC_DOMAIN) is missing, "
+                "so the success/failure URLs cannot be built.")
+    return None
+
+
+def payu_payment_url():
+    """The hosted checkout endpoint. PAYU_BASE_URL overrides the mode-based default."""
+    return (PAYU_BASE_URL or PAYU_BASE_URLS[PAYU_ENV]) + "/_payment"
+
+
+PAYU_CONFIG_ERROR = payu_config_error()
+if FLOW_PAYMENT_PROVIDER == "payu" and PAYU_CONFIG_ERROR:
+    print(f"WARNING: {PAYU_CONFIG_ERROR} Flow upgrades will be refused until it is fixed.", flush=True)
+
+# Proof photos are shrunk before saving, and old ones are deleted (set PROOF_RETENTION_DAYS=0 to keep forever).
+PROOF_MAX_SIDE = 1600
+try:
+    PROOF_RETENTION_DAYS = int(os.environ.get("PROOF_RETENTION_DAYS", "90"))
+except ValueError:
+    PROOF_RETENTION_DAYS = 90
+# AI proof checks cost you money, so every workspace gets a daily allowance (plus one cap for the whole app).
+def _int_env(name, default):
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+AI_DAILY_LIMIT = _int_env("AI_DAILY_LIMIT", 100)              # per workspace on the Free plan
+AI_DAILY_LIMIT_FLOW = _int_env("AI_DAILY_LIMIT_FLOW", 500)    # per workspace on Flow
+AI_GLOBAL_DAILY_LIMIT = _int_env("AI_GLOBAL_DAILY_LIMIT", 2000)  # whole app
 
 
 # --- Structured AI Output Pydantic Schema ---
@@ -358,12 +441,19 @@ def init_db():
                 seat_limit INTEGER NOT NULL DEFAULT 0,
                 amount_paise INTEGER NOT NULL,
                 currency TEXT NOT NULL DEFAULT 'INR',
-                provider TEXT NOT NULL DEFAULT 'mock',
+                provider TEXT NOT NULL DEFAULT 'payu',
                 provider_ref TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'pending',
                 created_at INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL,
-                paid_at INTEGER
+                paid_at INTEGER,
+                payu_txnid TEXT NOT NULL DEFAULT '',
+                payu_mode TEXT NOT NULL DEFAULT '',
+                payu_status TEXT NOT NULL DEFAULT '',
+                raw_response TEXT NOT NULL DEFAULT '',
+                failure_reason TEXT NOT NULL DEFAULT '',
+                verified_at INTEGER,
+                activated_at INTEGER
             );
             CREATE TABLE IF NOT EXISTS sms_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -401,13 +491,26 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_plan_requests_company ON plan_requests (company_id, status, id);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_plan_requests_open
                 ON plan_requests (company_id, employee_email) WHERE status IN ('pending', 'seen');
+            CREATE TABLE IF NOT EXISTS ai_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id TEXT NOT NULL,
+                ts INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_log ON ai_log (company_id, ts);
+            CREATE TABLE IF NOT EXISTS password_resets (
+                email TEXT PRIMARY KEY,
+                code_hash TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                attempts INTEGER DEFAULT 0,
+                last_sent INTEGER DEFAULT 0
+            );
             CREATE INDEX IF NOT EXISTS idx_checkout_company ON checkout_sessions (company_id, status);
             CREATE INDEX IF NOT EXISTS idx_teams_company ON teams (company_id, id);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_teams_company_name ON teams (company_id, name COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_team_members_company ON team_members (company_id, team_id);
         """)
         # Upgrade older databases: add missing columns (safe to run many times).
-        for column, ddl in (("phone", "phone TEXT DEFAULT ''"), ("phone_verified", "phone_verified INTEGER DEFAULT 0")):
+        for column, ddl in (("phone", "phone TEXT DEFAULT ''"), ("phone_verified", "phone_verified INTEGER DEFAULT 0"), ("token_version", "token_version INTEGER DEFAULT 0")):
             existing_cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
             if column not in existing_cols:
                 try:
@@ -431,6 +534,13 @@ def init_db():
             ("workspace_plans", "seat_limit", "seat_limit INTEGER NOT NULL DEFAULT 0"),
             ("checkout_sessions", "seat_limit", "seat_limit INTEGER NOT NULL DEFAULT 0"),
             ("pending_signups", "company_size", "company_size INTEGER NOT NULL DEFAULT 0"),
+            ("checkout_sessions", "payu_txnid", "payu_txnid TEXT NOT NULL DEFAULT ''"),
+            ("checkout_sessions", "payu_mode", "payu_mode TEXT NOT NULL DEFAULT ''"),
+            ("checkout_sessions", "payu_status", "payu_status TEXT NOT NULL DEFAULT ''"),
+            ("checkout_sessions", "raw_response", "raw_response TEXT NOT NULL DEFAULT ''"),
+            ("checkout_sessions", "failure_reason", "failure_reason TEXT NOT NULL DEFAULT ''"),
+            ("checkout_sessions", "verified_at", "verified_at INTEGER"),
+            ("checkout_sessions", "activated_at", "activated_at INTEGER"),
         ):
             existing_cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
             if column not in existing_cols:
@@ -438,6 +548,16 @@ def init_db():
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
                 except sqlite3.OperationalError:
                     pass
+        # A PayU txnid may only point at one checkout row: this is the idempotency anchor
+        # that stops a replayed callback from activating Flow twice. Created after the
+        # ALTER TABLE loop above so old databases have the column first.
+        try:
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_checkout_payu_txnid "
+                "ON checkout_sessions (payu_txnid) WHERE payu_txnid != ''"
+            )
+        except sqlite3.OperationalError:
+            pass
         # One verified phone number can belong to only ONE account.
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_verified ON users (phone) WHERE phone_verified = 1")
         # Give every existing workspace a free Flow plan row (safe to run many times).
@@ -460,6 +580,8 @@ def init_db():
         )
         conn.execute("DELETE FROM sms_log WHERE ts < ?", (int(time.time()) - 7 * 86400,))
         conn.execute("DELETE FROM email_log WHERE ts < ?", (int(time.time()) - 2 * 86400,))
+        conn.execute("DELETE FROM ai_log WHERE ts < ?", (int(time.time()) - 2 * 86400,))
+        conn.execute("DELETE FROM password_resets WHERE expires_at < ?", (int(time.time()) - 86400,))
         conn.execute("DELETE FROM pending_signups WHERE created_at < ?", (int(time.time()) - 86400,))
         # Housekeeping: routine check-offs older than 90 days are no longer needed.
         cutoff = (now_local() - datetime.timedelta(days=90)).strftime("%Y-%m-%d")
@@ -469,6 +591,75 @@ def init_db():
 init_db()
 
 
+
+
+_proof_cleanup_state = {"ts": 0.0}
+
+
+def cleanup_old_proofs(force=False):
+    """Delete proof photos older than PROOF_RETENTION_DAYS so the volume never fills up.
+    Runs at startup and (at most every 6 hours) whenever someone submits a proof."""
+    now = time.time()
+    if not force and now - _proof_cleanup_state["ts"] < 6 * 3600:
+        return 0
+    _proof_cleanup_state["ts"] = now
+    if PROOF_RETENTION_DAYS <= 0:
+        return 0
+    cutoff = now - PROOF_RETENTION_DAYS * 86400
+    removed = 0
+    try:
+        for name in os.listdir(PROOFS_DIR):
+            path = os.path.join(PROOFS_DIR, name)
+            try:
+                if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                    os.remove(path)
+                    removed += 1
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return removed
+
+
+def shrink_proof_image(image_bytes, fmt):
+    """Downscale BIG photos (longest side over 1600px, or over 1.5 MB) and store them as JPEG: far less disk, and faster/cheaper
+    AI checks. If anything goes wrong the original bytes are kept. Returns (bytes, mime_type, format)."""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as opened:
+            img = ImageOps.exif_transpose(opened)
+            if max(img.size) <= PROOF_MAX_SIDE and len(image_bytes) <= 1_500_000:
+                return image_bytes, ALLOWED_IMAGE_TYPES.get(fmt, "image/jpeg"), fmt  # already small: keep as is
+            if img.mode in ("RGBA", "LA") or "transparency" in img.info:
+                rgba = img.convert("RGBA")
+                flat = Image.new("RGB", rgba.size, "white")
+                flat.paste(rgba, mask=rgba.split()[-1])
+                img = flat
+            elif img.mode != "RGB":
+                img = img.convert("RGB")
+            img.thumbnail((PROOF_MAX_SIDE, PROOF_MAX_SIDE))
+            out = io.BytesIO()
+            img.save(out, "JPEG", quality=85, optimize=True)
+            return out.getvalue(), "image/jpeg", "JPEG"
+    except Exception:
+        app.logger.exception("Could not shrink the proof image; keeping the original")
+        return image_bytes, ALLOWED_IMAGE_TYPES.get(fmt, "image/jpeg"), fmt
+
+
+def ai_limit_error(conn, company_id):
+    """(message, http_status) if this workspace (or the whole app) used up today's AI checks, else None."""
+    since = int(time.time()) - 86400
+    flow_active = flow_plan_status(conn, company_id)["active"]
+    limit = AI_DAILY_LIMIT_FLOW if flow_active else AI_DAILY_LIMIT
+    used = conn.execute("SELECT COUNT(*) FROM ai_log WHERE company_id = ? AND ts >= ?", (company_id, since)).fetchone()[0]
+    if used >= limit:
+        return f"Your workspace used all {limit} AI proof checks for today. The allowance renews within 24 hours.", 429
+    total = conn.execute("SELECT COUNT(*) FROM ai_log WHERE ts >= ?", (since,)).fetchone()[0]
+    if total >= AI_GLOBAL_DAILY_LIMIT:
+        return "AI verification is very busy right now. Please try again later.", 503
+    return None
+
+
+cleanup_old_proofs(force=True)
 def log_history(conn, company_id, action):
     conn.execute(
         "INSERT INTO history (company_id, action, time) VALUES (?, ?, ?)",
@@ -491,7 +682,8 @@ def serialize_user(row):
         "company_id": row["company_id"],
         "company_name": row["company_name"],
         # Only a yes/no is shared with other people - the number itself stays private.
-        "phone_verified": bool(row["phone_verified"]) if "phone_verified" in row.keys() else False
+        "phone_verified": bool(row["phone_verified"]) if "phone_verified" in row.keys() else False,
+        "token_version": int(row["token_version"] or 0) if "token_version" in row.keys() else 0
     }
 
 
@@ -558,6 +750,133 @@ def tier_can_hold(tier, seat_limit):
     return cap is None or max(0, int(seat_limit or 0)) <= cap
 
 
+# ---------------------------------------------------------------------------
+# PayU India helpers (hosted checkout: SHA-512 request/response hashes)
+# ---------------------------------------------------------------------------
+# Official formulas (https://docs.payu.in/docs/hashing-request-and-response):
+#   request  = sha512(key|txnid|amount|productinfo|firstname|email|udf1..udf5||||||salt)
+#   response = sha512(salt|status||||||udf5|udf4|udf3|udf2|udf1|email|firstname|
+#                     productinfo|amount|txnid|key)
+# When PayU posts additional_charges, "additional_charges|" is prefixed to the
+# response string. Both hashes are lowercase hex.
+class FlowPaymentUnavailable(Exception):
+    """Raised when a checkout cannot be created because PayU is not configured."""
+
+
+def normalize_billing_mode(value):
+    """Accept both the historical "individual" and the API alias "per_seat"."""
+    mode = str(value or "").strip().lower()
+    if mode in ("individual", "per_seat", "perseat", "per-seat", "per seat"):
+        return "individual"
+    if mode == "company":
+        return "company"
+    return None
+
+
+def paise_to_payu_amount(amount_paise):
+    """19900 -> '199.00'. The exact same string must go into the form and the hash."""
+    paise = int(amount_paise)
+    rupees, remainder = divmod(paise, 100)
+    return f"{rupees}.{remainder:02d}"
+
+
+def payu_amount_to_paise(value):
+    """Parse PayU's rupee string ('499.00') into paise, or None if it is malformed."""
+    text = str(value if value is not None else "").strip()
+    match = re.fullmatch(r"(\d{1,9})(?:\.(\d{1,2}))?", text)
+    if not match:
+        return None
+    rupees = int(match.group(1))
+    fraction = (match.group(2) or "").ljust(2, "0")
+    return rupees * 100 + int(fraction)
+
+
+def _sha512_hex(text):
+    return hashlib.sha512(text.encode("utf-8")).hexdigest().lower()
+
+
+def _hashes_equal(first, second):
+    """Constant-time comparison of two hex digests."""
+    return hmac.compare_digest(str(first or "").lower(), str(second or "").lower())
+
+
+def payu_request_hash(params, salt):
+    """SHA-512 hash for the outgoing payment form."""
+    parts = [
+        str(params.get("key", "")),
+        str(params.get("txnid", "")),
+        str(params.get("amount", "")),
+        str(params.get("productinfo", "")),
+        str(params.get("firstname", "")),
+        str(params.get("email", "")),
+        str(params.get("udf1", "")),
+        str(params.get("udf2", "")),
+        str(params.get("udf3", "")),
+        str(params.get("udf4", "")),
+        str(params.get("udf5", "")),
+        "", "", "", "", "",
+        str(salt),
+    ]
+    return _sha512_hex("|".join(parts))
+
+
+def payu_response_hash(data, salt):
+    """SHA-512 reverse hash PayU sends back on surl/furl and webhooks."""
+    parts = [str(salt), str(data.get("status", ""))]
+    parts.extend(["", "", "", "", ""])
+    parts.extend([
+        str(data.get("udf5", "")),
+        str(data.get("udf4", "")),
+        str(data.get("udf3", "")),
+        str(data.get("udf2", "")),
+        str(data.get("udf1", "")),
+        str(data.get("email", "")),
+        str(data.get("firstname", "")),
+        str(data.get("productinfo", "")),
+        str(data.get("amount", "")),
+        str(data.get("txnid", "")),
+        str(data.get("key", "")),
+    ])
+    if data.get("additional_charges") not in (None, ""):
+        parts.insert(0, str(data.get("additional_charges")))
+    return _sha512_hex("|".join(parts))
+
+
+def _payu_productinfo(billing_mode, headcount_tier):
+    label = "per-seat" if billing_mode == "individual" else f"company {headcount_tier}".strip()
+    return clean_text(f"Tasko Flow - {label} - 30 days", 100)
+
+
+def build_payu_payment_params(user, billing_mode, headcount_tier, seats, seat_limit,
+                              amount_paise, txnid):
+    """Build the exact form PayU expects, including the server-side hash."""
+    amount_text = paise_to_payu_amount(amount_paise)
+    success_url = f"{PUBLIC_BASE_URL}/api/payu/success" if PUBLIC_BASE_URL else "/api/payu/success"
+    failure_url = f"{PUBLIC_BASE_URL}/api/payu/failure" if PUBLIC_BASE_URL else "/api/payu/failure"
+    first_name = clean_name(user["name"]).split(" ")[0][:60] or "Tasko"
+    params = {
+        "key": PAYU_MERCHANT_KEY,
+        "txnid": txnid,
+        "amount": amount_text,
+        "productinfo": _payu_productinfo(billing_mode, headcount_tier),
+        "firstname": first_name,
+        "email": clean_text(user["email"], 120),
+        "surl": success_url,
+        "furl": failure_url,
+        "udf1": "tasko-flow",
+        "udf2": billing_mode,
+        "udf3": headcount_tier or "",
+        "udf4": str(int(seat_limit)),
+        "udf5": str(int(seats)),
+        "service_provider": "payu_paisa",
+    }
+    phone = str(user.get("phone") or "") if isinstance(user, dict) else str(user["phone"] or "")
+    if phone:
+        params["phone"] = phone
+    params["hash"] = payu_request_hash(params, PAYU_MERCHANT_SALT)
+    return params
+
+
 def workspace_capacity_error(conn, company_id, extra=1):
     """Return a friendly error tuple when another person cannot fit, else None."""
     limit = workspace_seat_limit(conn, company_id)
@@ -609,6 +928,8 @@ def flow_plan_status(conn, company_id):
         "company_prices": dict(FLOW_COMPANY_PRICES),
         "headcount_tiers": list(FLOW_HEADCOUNT_TIERS),
         "provider": FLOW_PAYMENT_PROVIDER,
+        "payu_env": PAYU_ENV if FLOW_PAYMENT_PROVIDER == "payu" else "",
+        "payment_ready": FLOW_PAYMENT_PROVIDER == "payu" and payu_config_error() is None,
         "features": dict(FLOW_GATED_FEATURES),
     }
 
@@ -624,6 +945,13 @@ def flow_checkout_amount(conn, company_id, billing_mode, headcount_tier, request
     seat_limit = max(1, int(requested_limit or 0) or workspace_seat_limit(conn, company_id))
     if seat_limit > FLOW_MAX_COMPANY_SIZE:
         raise ValueError(f"The people limit cannot be more than {FLOW_MAX_COMPANY_SIZE}.")
+    billing_mode = normalize_billing_mode(billing_mode) or billing_mode
+    # A workspace must never buy a band that cannot hold the people already inside.
+    used = workspace_seat_usage(conn, company_id)
+    if seat_limit < used:
+        raise ValueError(
+            f"This workspace already has {used} people, so the people limit cannot be {seat_limit}."
+        )
     if billing_mode == "individual":
         # Per-person billing pays for the seats it unlocks. Renewing after the
         # workspace grew asks for the bigger seat count in Settings.
@@ -647,10 +975,10 @@ def flow_checkout_amount(conn, company_id, billing_mode, headcount_tier, request
 
 def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, provider,
                        provider_ref="", seat_limit=None):
-    """Turn Flow on for a workspace. Shared by the mock flow and (later) a real gateway webhook.
+    """Turn Flow on for a workspace. Only call this after a verified payment.
 
-    A real provider integration should verify its webhook signature first, then call this
-    helper. That keeps all gateway-specific code out of this file.
+    The PayU callback handler is the only caller: it verifies the reverse hash and
+    amount first, then this helper applies the 30-day plan.
     """
     company_id = str(company_id)
     plan = ensure_workspace_plan(conn, company_id)
@@ -705,38 +1033,56 @@ def get_workspace_teams(conn, company_id):
 
 
 def create_flow_checkout(conn, user, billing_mode, headcount_tier, requested_limit=None):
-    """Create a provider-agnostic checkout session. The mock provider returns a token the
-    client confirms with /api/flow/confirm. Replace this function's body to call a real
-    gateway (create an order/checkout session and store its id in provider_ref)."""
+    """Price the plan on the server, create a pending checkout row and build the PayU form.
+
+    The client never sends a price: amount_paise comes from flow_checkout_amount().
+    The returned ``payu`` object is POSTed to PayU by the browser.
+    """
+    config_error = payu_config_error()
+    if config_error:
+        raise FlowPaymentUnavailable(config_error)
+
     company_id = str(user["company_id"])
+    billing_mode = normalize_billing_mode(billing_mode)
+    if billing_mode is None:  # flow_checkout_amount would also refuse, but be explicit
+        raise ValueError("Please choose how you want to pay for Flow.")
     amount_paise, seats, seat_limit = flow_checkout_amount(
         conn, company_id, billing_mode, headcount_tier, requested_limit
     )
+    if amount_paise <= 0:  # cannot happen with the tariff above; refuses free activation
+        raise ValueError("Could not calculate a valid Flow amount. Please contact support.")
+
     now_ts = int(time.time())
     checkout_id = secrets.token_urlsafe(24)
+    # PayU requires a unique txnid per transaction. 22 chars stays inside PayU's limit
+    # and is separate from the checkout id the browser polls with.
+    payu_txnid = "TF" + secrets.token_hex(10)
+    params = build_payu_payment_params(
+        user, billing_mode, headcount_tier or "", seats, seat_limit, amount_paise, payu_txnid
+    )
     conn.execute(
         "INSERT INTO checkout_sessions "
         "(id, company_id, email, billing_mode, headcount_tier, seats, seat_limit, amount_paise, currency, "
-        "provider, provider_ref, status, created_at, expires_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, '', 'pending', ?, ?)",
+        "provider, provider_ref, status, created_at, expires_at, payu_txnid, payu_mode) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', 'payu', ?, 'pending', ?, ?, ?, ?)",
         (checkout_id, company_id, user["email"], billing_mode, headcount_tier or "", seats,
-         seat_limit, amount_paise, FLOW_PAYMENT_PROVIDER, now_ts, now_ts + FLOW_CHECKOUT_TTL)
+         seat_limit, amount_paise, payu_txnid, now_ts, now_ts + FLOW_CHECKOUT_TTL, payu_txnid, PAYU_ENV)
     )
     return {
         "checkout_id": checkout_id,
-        "provider": FLOW_PAYMENT_PROVIDER,
+        "txnid": payu_txnid,
+        "provider": "payu",
+        "payu_env": PAYU_ENV,
         "billing_mode": billing_mode,
         "headcount_tier": headcount_tier or "",
         "seats": seats,
         "seat_limit": seat_limit,
         "amount_paise": amount_paise,
-        "amount": amount_paise / 100,
+        "amount": paise_to_payu_amount(amount_paise),
         "currency": "INR",
         "expires_in": FLOW_CHECKOUT_TTL,
-        # The mock provider needs a client-side confirmation. A real gateway would
-        # return its own hosted checkout URL/key here instead.
-        "confirmation_mode": "mock" if FLOW_PAYMENT_PROVIDER == "mock" else "external",
-        "confirm_endpoint": "/api/flow/confirm",
+        "action": payu_payment_url(),
+        "params": params,
     }
 
 
@@ -837,6 +1183,7 @@ def create_token(user_dict):
         "email": user_dict["email"],
         "company_id": str(user_dict["company_id"]),
         "role": user_dict["role"],
+        "tv": int(user_dict.get("token_version") or 0),
         "exp": datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)
     }
     return jwt.encode(payload, SECRET_KEY, algorithm="HS256")
@@ -869,6 +1216,10 @@ def require_auth(f):
             if not row:
                 return jsonify({"error": "User account no longer exists."}), 401
             user = serialize_user(row)
+
+        # A password reset bumps token_version, which instantly logs out every older session.
+        if int(payload.get("tv") or 0) != user["token_version"]:
+            return jsonify({"error": "Session expired. Please sign in again."}), 401
 
         # Kicked users may only call check-status (so the app can show "you were removed").
         if user["status"] == "Kicked" and request.endpoint != "check_status":
@@ -934,6 +1285,15 @@ def add_security_headers(response):
     # CSP: allow only our own origin.
     # The app itself is a single server-rendered page with inline <script> and
     # inline onclick handlers, so 'unsafe-inline' is required for them to run.
+    # PayU's hosted checkout is reached with a cross-origin form POST, so the CSP must
+    # allow the configured gateway origin in addition to our own.
+    form_action = "'self'"
+    try:
+        payment_origin = urlsplit(payu_payment_url())
+        if payment_origin.scheme in ("http", "https") and payment_origin.netloc:
+            form_action = f"'self' {payment_origin.scheme}://{payment_origin.netloc}"
+    except Exception:
+        pass
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; "
@@ -945,7 +1305,7 @@ def add_security_headers(response):
         "frame-src 'none'; "
         "object-src 'none'; "
         "base-uri 'self'; "
-        "form-action 'self'; "
+        f"form-action {form_action}; "
         "frame-ancestors 'none';",
     )
     # Only send HSTS when the request really arrived over HTTPS (proxy sets X-Forwarded-Proto).
@@ -1509,7 +1869,6 @@ HTML_TEMPLATE = r"""
         .flow-request-row:last-child { border-bottom: none; }
         .flow-empty { color: var(--subtext); font-size: 0.9em; }
         .flow-note { background: var(--input-bg); border-left: 3px solid var(--accent); border-radius: 0 10px 10px 0; padding: 12px 16px; margin-top: 14px; font-size: 0.85em; color: var(--subtext); }
-        .flow-mock-box { background: var(--input-bg); border: 1px dashed rgba(94, 106, 210, 0.5); border-radius: 12px; padding: 18px; margin-top: 16px; }
 
         /* --- Small screens: turn the sidebar into a scrollable top bar --- */
         @media (max-width: 900px) {
@@ -1659,7 +2018,8 @@ HTML_TEMPLATE = r"""
                 <input type="email" id="loginEmail" placeholder="name@company.com" autocomplete="email">
                 <input type="password" id="loginPassword" placeholder="••••••••••••" autocomplete="current-password">
                 <button type="button" onclick="nextLoginStep()">Continue to Workspace ID</button>
-                <p style="margin-top:22px; font-size:0.85em; text-align:center; color:var(--subtext);">Don't have an account? <button type="button" onclick="window.toggleAuth('signup')" style="background:none; border:none; color:var(--accent); cursor:pointer; padding:0; font-size:1em; font-weight:500; text-decoration:underline; box-shadow:none; width:auto; display:inline;">Sign up</button></p>
+                <p style="margin-top:18px; font-size:0.85em; text-align:center;"><button type="button" onclick="window.showResetPanel()" style="background:none; border:none; color:var(--subtext); cursor:pointer; padding:0; font-size:1em; text-decoration:underline; box-shadow:none; width:auto; display:inline;">Forgot password?</button></p>
+                <p style="margin-top:12px; font-size:0.85em; text-align:center; color:var(--subtext);">Don't have an account? <button type="button" onclick="window.toggleAuth('signup')" style="background:none; border:none; color:var(--accent); cursor:pointer; padding:0; font-size:1em; font-weight:500; text-decoration:underline; box-shadow:none; width:auto; display:inline;">Sign up</button></p>
             </div>
 
             <div id="loginCompanyModal" class="hidden">
@@ -1715,6 +2075,25 @@ HTML_TEMPLATE = r"""
                     <button type="button" id="verifyResendBtn" onclick="resendEmailCode()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); box-shadow:none;">Resend code</button>
                     <button type="button" onclick="cancelEmailVerify()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); box-shadow:none;">Use a different email</button>
                 </div>
+            </div>
+            <div id="resetPanel" class="hidden">
+                <h3 style="color:var(--subtext); font-size:0.9em; margin-bottom:18px; font-weight: 500;">Reset your password</h3>
+                <div id="resetStepEmail">
+                    <p style="font-size:0.85em; color:var(--subtext); line-height:1.5; margin-bottom:12px;">Enter your account email and we'll send you a 6-digit code.</p>
+                    <input type="email" id="resetEmail" placeholder="name@company.com" autocomplete="email" onkeydown="if(event.key==='Enter') sendResetCode()">
+                    <button type="button" onclick="sendResetCode()">Send code</button>
+                </div>
+                <div id="resetStepCode" class="hidden">
+                    <p style="font-size:0.9em; line-height:1.6; margin-bottom:6px;">If an account exists for <b id="resetEmailShown" style="word-break:break-all;"></b>, a code is on its way.</p>
+                    <p style="font-size:0.8em; color:var(--subtext); margin-bottom:12px;">It expires in 10 minutes. Check your spam folder too.</p>
+                    <input type="text" id="resetCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000"
+                        style="text-align:center; font-size:1.5em; letter-spacing:0.4em; font-weight:700; padding-left:calc(16px + 0.4em);"
+                        oninput="this.value=this.value.replace(/[^0-9]/g,'');">
+                    <input type="password" id="resetNewPassword" placeholder="New password (at least 8 characters)" autocomplete="new-password" onkeydown="if(event.key==='Enter') submitReset()">
+                    <button type="button" onclick="submitReset()">Change password</button>
+                    <button type="button" id="resetResendBtn" onclick="sendResetCode(true)" style="margin-top:10px; background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); box-shadow:none;">Resend code</button>
+                </div>
+                <p style="margin-top:18px; font-size:0.85em; text-align:center;"><button type="button" onclick="window.toggleAuth('login')" style="background:none; border:none; color:var(--accent); cursor:pointer; padding:0; font-size:1em; text-decoration:underline; box-shadow:none; width:auto; display:inline;">Back to sign in</button></p>
             </div>
         </div>
     </div>
@@ -2001,21 +2380,10 @@ HTML_TEMPLATE = r"""
                     <div id="flowHeadcountGrid" class="flow-headcount-grid"></div>
                     <div id="flowSummary" class="flow-summary"></div>
                     <button type="button" id="flowCheckoutBtn" onclick="startFlowCheckout()">Upgrade to Flow</button>
-                    <div class="flow-note">
-                        Test mode: checkout is simulated locally. No card is charged and no payment gateway is connected yet.
+                    <div class="flow-note" id="flowPaymentEnvNote">
+                        Secure checkout by PayU. You will be redirected to PayU's payment page.
                     </div>
-                </div>
-
-                <div id="flowMockCard" class="card hidden">
-                    <h3>Confirm test payment</h3>
-                    <p style="font-size:0.9em; color:var(--subtext);">
-                        This stands in for a real payment gateway. Confirming activates Flow immediately.
-                    </p>
-                    <div id="flowMockDetails"></div>
-                    <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:16px;">
-                        <button type="button" id="flowMockConfirmBtn" onclick="confirmFlowCheckout()" style="width:auto; padding:10px 20px;">Simulate successful payment</button>
-                        <button type="button" onclick="cancelFlowCheckout()" style="width:auto; padding:10px 20px; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none;">Cancel</button>
-                    </div>
+                    <div class="flow-note hidden" id="flowPaymentNotice"></div>
                 </div>
 
                 <div id="flowEmployeeCard" class="card hidden">
@@ -2655,6 +3023,96 @@ HTML_TEMPLATE = r"""
             }
         };
 
+        // ---------- forgot password ----------
+        let resetEmailValue = "";
+        let resetTimer = null;
+
+        function startResetCooldown(seconds) {
+            const btn = document.getElementById("resetResendBtn");
+            clearInterval(resetTimer);
+            let left = Math.max(0, Math.ceil(Number(seconds) || 0));
+            const paint = () => {
+                btn.disabled = left > 0;
+                btn.textContent = left > 0 ? "Resend code (" + left + "s)" : "Resend code";
+            };
+            paint();
+            if (left <= 0) return;
+            resetTimer = setInterval(() => { left -= 1; paint(); if (left <= 0) clearInterval(resetTimer); }, 1000);
+        }
+
+        window.showResetPanel = function() {
+            ["loginForm", "signupForm", "loginCompanyModal", "signupCompanyModal", "verifyEmailPanel"].forEach(id => document.getElementById(id).classList.add("hidden"));
+            const typed = document.getElementById("loginEmail");
+            document.getElementById("resetEmail").value = typed && typed.value ? typed.value.trim() : "";
+            document.getElementById("resetStepEmail").classList.remove("hidden");
+            document.getElementById("resetStepCode").classList.add("hidden");
+            document.getElementById("resetPanel").classList.remove("hidden");
+            setTimeout(() => document.getElementById("resetEmail").focus({ preventScroll: true }), 60);
+        };
+
+        window.sendResetCode = async function(isResend) {
+            const email = isResend === true ? resetEmailValue : document.getElementById("resetEmail").value.trim().toLowerCase();
+            if (!email) { showToast("Enter your email first.", "error"); return; }
+            showLoader("Sending code...");
+            try {
+                const res = await fetch("/api/password/forgot", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ email: email })
+                });
+                const result = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    resetEmailValue = email;
+                    document.getElementById("resetEmailShown").textContent = email;
+                    document.getElementById("resetStepEmail").classList.add("hidden");
+                    document.getElementById("resetStepCode").classList.remove("hidden");
+                    document.getElementById("resetCode").value = "";
+                    startResetCooldown(result.resend_in || 60);
+                    setTimeout(() => document.getElementById("resetCode").focus({ preventScroll: true }), 60);
+                    showToast("Check your email for the 6-digit code.", "info");
+                } else {
+                    showToast(result.error || "Could not send the code.", "error");
+                }
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            } finally {
+                hideLoader();
+            }
+        };
+
+        window.submitReset = async function() {
+            const code = document.getElementById("resetCode").value.trim();
+            const newPassword = document.getElementById("resetNewPassword").value;
+            if (!/^[0-9]{6}$/.test(code)) { showToast("Enter the 6-digit code from your email.", "error"); return; }
+            if (newPassword.length < 8) { showToast("Your new password needs at least 8 characters.", "error"); return; }
+            showLoader("Changing your password...");
+            try {
+                const res = await fetch("/api/password/reset", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ email: resetEmailValue, code: code, new_password: newPassword })
+                });
+                const result = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    clearInterval(resetTimer);
+                    document.getElementById("resetNewPassword").value = "";
+                    document.getElementById("resetPanel").classList.add("hidden");
+                    currentUser = result.user;
+                    authToken = result.token;
+                    localStorage.setItem("tasko_user", JSON.stringify(currentUser));
+                    localStorage.setItem("tasko_token", authToken);
+                    showToast("Password changed. You're signed in.");
+                    checkLoginState();
+                } else {
+                    showToast(result.error || "Could not change the password.", "error");
+                }
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            } finally {
+                hideLoader();
+            }
+        };
+
         window.cancelEmailVerify = function() {
             pendingVerify = null;
             savePendingVerify();
@@ -2712,6 +3170,8 @@ HTML_TEMPLATE = r"""
             signupCompanyModal.classList.add("hidden");
             const verifyPanel = document.getElementById("verifyEmailPanel");
             if (verifyPanel) verifyPanel.classList.add("hidden");
+            const resetPanelEl = document.getElementById("resetPanel");
+            if (resetPanelEl) resetPanelEl.classList.add("hidden");
 
             if (formType === "signup") {
                 loginForm.classList.add("hidden");
@@ -3070,7 +3530,7 @@ HTML_TEMPLATE = r"""
             if (companyBtn) companyBtn.classList.toggle("selected", flowBillingMode === "company");
 
             const people = flowBillingMode === "individual"
-                ? Math.max(pricing.memberCount, Number(flowRequestedCompanySize || 0))
+                ? Math.max(pricing.memberCount, pricing.seatsUsed, Number(flowRequestedCompanySize || 0))
                 : pricing.memberCount;
             const amount = flowBillingMode === "company"
                 ? pricing.company[flowHeadcountTier]
@@ -3091,7 +3551,21 @@ HTML_TEMPLATE = r"""
                     </div>`;
             }
             const checkoutBtn = document.getElementById("flowCheckoutBtn");
-            if (checkoutBtn) checkoutBtn.textContent = isFlowActive() ? "Renew for another 30 days" : "Upgrade to Flow";
+            if (checkoutBtn) {
+                checkoutBtn.textContent = isFlowActive() ? "Renew for another 30 days" : "Upgrade to Flow";
+                // Never invite a payment that the server will refuse (missing PayU config).
+                checkoutBtn.disabled = flow.payment_ready === false;
+            }
+            const envNote = document.getElementById("flowPaymentEnvNote");
+            if (envNote) {
+                if (flow.payment_ready === false) {
+                    envNote.textContent = "Payments are not configured on this deployment yet. Please try again later.";
+                } else if (flow.payu_env === "test") {
+                    envNote.textContent = "PayU test mode: use PayU's sandbox test payment details. No real money is charged.";
+                } else {
+                    envNote.textContent = "Secure checkout by PayU. You will be redirected to PayU's payment page.";
+                }
+            }
         }
 
         window.selectFlowMode = function(mode) {
@@ -3156,12 +3630,28 @@ HTML_TEMPLATE = r"""
             }).join("");
         }
 
+        function showFlowPaymentNotice(message, isError) {
+            const notice = document.getElementById("flowPaymentNotice");
+            if (!notice) return;
+            if (!message) {
+                notice.classList.add("hidden");
+                notice.textContent = "";
+                return;
+            }
+            notice.classList.remove("hidden");
+            notice.textContent = message;
+            notice.style.color = isError ? "#f87171" : "#34d399";
+        }
+
         window.startFlowCheckout = async function() {
             if (!isCEOUser()) {
                 showToast("Only the workspace CEO can upgrade to Flow.", "error");
                 return;
             }
-            showLoader("Creating test checkout...");
+            const btn = document.getElementById("flowCheckoutBtn");
+            if (btn) btn.disabled = true;
+            showFlowPaymentNotice("");
+            showLoader("Preparing secure PayU checkout...");
             try {
                 const res = await apiFetch("/api/flow/checkout", {
                     method: "POST",
@@ -3174,80 +3664,88 @@ HTML_TEMPLATE = r"""
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) {
-                    showToast(data.error || "Could not start checkout.", "error");
+                    showToast(data.error || "Could not start the PayU checkout.", "error");
+                    showFlowPaymentNotice(data.error || "Could not start the PayU checkout.", true);
                     return;
                 }
-                pendingFlowCheckout = data.checkout;
-                renderMockCheckout();
-                document.getElementById("flowUpgradeCard").classList.add("hidden");
-                document.getElementById("flowMockCard").classList.remove("hidden");
-            } catch (err) {
-                showToast("Network error. Please try again.", "error");
-            } finally {
-                hideLoader();
-            }
-        };
-
-        function renderMockCheckout() {
-            const box = document.getElementById("flowMockDetails");
-            if (!box || !pendingFlowCheckout) return;
-            const c = pendingFlowCheckout;
-            box.innerHTML = `
-                <div class="flow-summary" style="margin-bottom:0;">
-                    <div>
-                        <div style="font-size:0.75em; text-transform:uppercase; letter-spacing:0.06em; color:var(--subtext);">Amount</div>
-                        <div class="flow-amount">&#8377;${Number(c.amount).toLocaleString("en-IN")}</div>
-                    </div>
-                    <div style="font-size:0.85em; color:var(--subtext);">
-                        ${c.billing_mode === "company"
-                            ? `Whole company - ${escapeHtml(c.headcount_tier)} headcount`
-                            : `Per person - ${c.seats} seats`}<br>
-                        Reference: ${escapeHtml(String(c.checkout_id).slice(0, 12))}
-                    </div>
-                </div>`;
-        }
-
-        window.confirmFlowCheckout = async function() {
-            if (!pendingFlowCheckout) return;
-            const btn = document.getElementById("flowMockConfirmBtn");
-            if (btn) btn.disabled = true;
-            showLoader("Activating Flow...");
-            try {
-                const res = await apiFetch("/api/flow/confirm", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ checkout_id: pendingFlowCheckout.checkout_id })
+                const checkout = data.checkout;
+                if (!checkout || !checkout.action || !checkout.params) {
+                    showToast("The payment gateway returned an incomplete response.", "error");
+                    showFlowPaymentNotice("The payment gateway returned an incomplete response. Please try again.", true);
+                    return;
+                }
+                pendingFlowCheckout = checkout;
+                // PayU hosted checkout is a plain HTML form POST. The browser leaves Tasko
+                // and returns to /app?flow=success|failed|pending after PayU processes it.
+                const form = document.createElement("form");
+                form.method = "POST";
+                form.action = checkout.action;
+                form.style.display = "none";
+                form.acceptCharset = "UTF-8";
+                Object.entries(checkout.params).forEach(([name, value]) => {
+                    const input = document.createElement("input");
+                    input.type = "hidden";
+                    input.name = name;
+                    input.value = value == null ? "" : String(value);
+                    form.appendChild(input);
                 });
-                const data = await res.json().catch(() => ({}));
-                if (!res.ok) {
-                    showToast(data.error || "Could not confirm the checkout.", "error");
-                    return;
-                }
-                currentFlow = data.flow || currentFlow;
-                pendingFlowCheckout = null;
-                flowRequestedCompanySize = null;
-                document.getElementById("flowMockCard").classList.add("hidden");
-                document.getElementById("flowUpgradeCard").classList.remove("hidden");
-                applyFlowUI();
-                lastDataSignature = "";
-                showToast("Flow is active! The workspace tools are unlocked.");
-                await loadFlowStatus();
-                loadDashboardData();
+                document.body.appendChild(form);
+                form.submit();
             } catch (err) {
                 showToast("Network error. Please try again.", "error");
+                showFlowPaymentNotice("Could not reach the payment gateway. Please try again.", true);
             } finally {
                 hideLoader();
                 if (btn) btn.disabled = false;
             }
         };
 
-        window.cancelFlowCheckout = function() {
-            pendingFlowCheckout = null;
-            flowRequestedCompanySize = null;
-            document.getElementById("flowMockCard").classList.add("hidden");
-            document.getElementById("flowUpgradeCard").classList.remove("hidden");
-            applyFlowUI();
-        };
+        async function handleFlowReturn() {
+            let params;
+            try {
+                params = new URLSearchParams(window.location.search);
+            } catch (err) {
+                return;
+            }
+            const outcome = params.get("flow");
+            if (!outcome) return;
+            params.delete("flow");
+            params.delete("txnid");
+            const remaining = params.toString();
+            try {
+                window.history.replaceState({}, "", window.location.pathname + (remaining ? "?" + remaining : ""));
+            } catch (err) { /* older browsers: leave the URL alone */ }
+
+            if (outcome === "success") {
+                pendingFlowCheckout = null;
+                flowRequestedCompanySize = null;
+                showFlowPaymentNotice("Payment received. Flow is active.");
+                showToast("Payment successful - Flow is active!");
+                await loadFlowStatus();
+                lastDataSignature = "";
+                loadDashboardData();
+            } else if (outcome === "failed") {
+                showFlowPaymentNotice("The payment failed or was cancelled. Flow was not activated.", true);
+                showToast("Payment failed or cancelled - your plan was not changed.", "error");
+                await loadFlowStatus();
+            } else if (outcome === "pending") {
+                showFlowPaymentNotice("PayU is still confirming this payment. Flow activates automatically once it succeeds.");
+                showToast("Payment pending. We will activate Flow when PayU confirms it.");
+                await loadFlowStatus();
+                setTimeout(() => {
+                    loadFlowStatus();
+                    lastDataSignature = "";
+                    loadDashboardData();
+                }, 8000);
+            } else {
+                showFlowPaymentNotice("We could not verify that payment. If money was deducted, contact support with the transaction reference.", true);
+                showToast("Payment could not be verified.", "error");
+                await loadFlowStatus();
+            }
+            if (isCEOUser()) {
+                switchSection("flowSection", document.getElementById("navFlow"));
+            }
+        }
 
         window.requestFlowFromCeo = async function() {
             const btn = document.getElementById("flowRequestBtn");
@@ -3375,6 +3873,7 @@ HTML_TEMPLATE = r"""
                 chatPollInterval = setInterval(loadWorkspaceChat, 5000);
             }
             restartAutoRefreshInterval();
+            handleFlowReturn();
         }
 
         let phoneBeingVerified = "";
@@ -4618,6 +5117,203 @@ def index():
     return render_template_string(HTML_TEMPLATE)
 
 
+# ---------------------------------------------------------------------------
+# Legal pages (PayU's live onboarding expects terms, privacy and refund pages)
+# ---------------------------------------------------------------------------
+LEGAL_UPDATED = "1 December 2026"
+LEGAL_CONTACT_EMAIL = "taskofeedback@gmail.com"
+
+
+def render_legal_document(title, intro, sections):
+    """Render a simple, self-contained legal page in the Tasko dark theme."""
+    blocks = []
+    for heading, paragraphs in sections:
+        inner = "".join(f"<p>{text}</p>" for text in paragraphs)
+        blocks.append(f"<h2>{heading}</h2>{inner}")
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{title} - Tasko Workspace</title>
+    <link rel="icon" href="/favicon.ico">
+    <style>
+        :root {{ --bg:#07090e; --card:#0f1523; --border:#1a2234; --text:#ededef; --sub:#8a95a5; --accent:#5e6ad2; }}
+        * {{ box-sizing: border-box; }}
+        body {{ margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; line-height:1.65; }}
+        .wrap {{ max-width:820px; margin:0 auto; padding:48px 22px 80px; }}
+        .brand {{ display:inline-flex; align-items:center; gap:10px; color:var(--text); text-decoration:none; font-weight:700; margin-bottom:34px; }}
+        .brand img {{ width:30px; height:30px; border-radius:8px; }}
+        .brand span {{ color:var(--sub); font-size:0.72em; border:1px solid var(--border); border-radius:999px; padding:3px 9px; font-weight:600; letter-spacing:0.04em; }}
+        h1 {{ font-size:clamp(1.7rem,4vw,2.4rem); line-height:1.2; margin:0 0 10px; }}
+        .updated {{ color:var(--sub); font-size:0.85rem; margin-bottom:28px; }}
+        .intro {{ color:var(--sub); font-size:1.02rem; margin-bottom:34px; }}
+        h2 {{ font-size:1.05rem; margin:32px 0 8px; color:#fff; }}
+        p {{ margin:0 0 12px; color:#c3cad5; }}
+        a {{ color:#8b95f7; }}
+        .card {{ background:var(--card); border:1px solid var(--border); border-radius:16px; padding:26px 26px 12px; box-shadow:0 16px 50px rgba(0,0,0,0.35); }}
+        footer {{ margin-top:40px; padding-top:20px; border-top:1px solid var(--border); color:var(--sub); font-size:0.85rem; }}
+        footer a {{ margin-right:14px; }}
+    </style>
+</head>
+<body>
+    <div class="wrap">
+        <a class="brand" href="/"><img src="/favicon.ico" alt="Tasko logo">Tasko <span>Workspace</span></a>
+        <div class="card">
+            <h1>{title}</h1>
+            <div class="updated">Last updated: {LEGAL_UPDATED}</div>
+            <p class="intro">{intro}</p>
+            {''.join(blocks)}
+            <p>Questions about this page: <a href="mailto:{LEGAL_CONTACT_EMAIL}">{LEGAL_CONTACT_EMAIL}</a>.</p>
+        </div>
+        <footer>
+            <a href="/terms">Terms of Service</a>
+            <a href="/privacy">Privacy Policy</a>
+            <a href="/refund">Refunds &amp; Cancellations</a>
+            <a href="/app">Back to Tasko</a>
+        </footer>
+    </div>
+</body>
+</html>"""
+
+
+@app.route("/terms")
+def terms_page():
+    return render_legal_document(
+        "Terms of Service",
+        "These terms govern your use of Tasko Workspace, including the optional Tasko Flow plan. "
+        "By creating a workspace or using the service you agree to them.",
+        [
+            ("1. The service", [
+                "Tasko Workspace is a team task-management application. Workspaces can create tasks, set daily "
+                "routines, assign work, request AI proof checks and manage employees. Core features (tasks, AI "
+                "proofs and approvals) are free.",
+                "The Tasko Flow plan is an optional paid upgrade that unlocks daily routines, employee permissions "
+                "and team chat for a workspace.",
+            ]),
+            ("2. Accounts and workspaces", [
+                "You must provide accurate account information and keep your password confidential. A workspace "
+                "CEO is responsible for the people they approve and for the content their team uploads.",
+                "Do not use Tasko for unlawful, abusive or infringing activity, to store malware, or to attempt to "
+                "access another workspace's data.",
+            ]),
+            ("3. Pricing and billing", [
+                "Flow is sold as a 30-day period and must be renewed manually; Tasko does not store card details "
+                "or charge you automatically. Prices are in Indian rupees (INR) and are shown on the Flow page "
+                "before you pay.",
+                "Per-seat billing is &#8377;199 per person per month, including the CEO. Whole-company billing is "
+                "&#8377;499 (2-10 people), &#8377;699 (10-50), &#8377;899 (50-100), &#8377;1099 (100-200) or "
+                "&#8377;1599 (200+ people) per month. The headcount band you buy is also your workspace's people "
+                "limit.",
+                "Payments are processed by PayU India. By paying you also agree to PayU's terms. Tasko activates "
+                "Flow only after PayU confirms a successful payment of the amount calculated on our server.",
+            ]),
+            ("4. Renewal, expiry and changes", [
+                "A renewal paid before the current period ends adds 30 days to the existing expiry date. When Flow "
+                "expires, the workspace returns to the free plan and the Flow-only tools are locked; your data is "
+                "kept.",
+                "If you increase your workspace people limit beyond the band you paid for, the app asks you to buy "
+                "the matching Flow plan before the change is applied.",
+            ]),
+            ("5. Availability and liability", [
+                "We work to keep Tasko available but the service is provided \"as is\". To the extent permitted by "
+                "law, Tasko is not liable for indirect or consequential loss, and our total liability for a paid "
+                "period is limited to the amount you paid for that period.",
+                "We may change features or these terms. Material changes will be announced in the app before they "
+                "take effect.",
+            ]),
+            ("6. Contact", [
+                f"Questions about these terms: {LEGAL_CONTACT_EMAIL}.",
+            ]),
+        ],
+    )
+
+
+@app.route("/privacy")
+def privacy_page():
+    return render_legal_document(
+        "Privacy Policy",
+        "This policy explains what Tasko Workspace collects, why, and the choices you have. "
+        "We keep the data needed to run your workspace and do not sell it.",
+        [
+            ("1. Data we collect", [
+                "Account data: name, e-mail address, role, workspace name and, if you verify it, phone number. "
+                "Passwords are stored only as one-way hashes.",
+                "Workspace content: tasks, routines, messages, activity history, team lists, and proof photos or "
+                "videos that employees upload for AI verification.",
+                "Payment data: when you buy Flow, PayU processes the payment. Tasko stores the order reference, "
+                "amount, status and PayU's transaction id. We never receive or store your card number, UPI PIN or "
+                "bank credentials.",
+            ]),
+            ("2. Why we use it", [
+                "To run your workspace, verify task proofs, provide the people-limit and billing features, keep an "
+                "audit trail, send verification and security e-mails, and respond to support requests.",
+                "Proof photos are sent to Google's Gemini API only to check whether a task was completed. They are "
+                "not used to train models by Tasko, and old proofs are deleted according to the retention setting.",
+            ]),
+            ("3. Sharing", [
+                "We share data only with service providers needed to run Tasko: Railway (hosting and persistent "
+                "storage), PayU India (payments), and Google Gemini (AI proof checks). We may disclose data if the "
+                "law requires it.",
+                "We do not sell personal data and we do not use workspace content for advertising.",
+            ]),
+            ("4. Storage and security", [
+                "Workspace data is stored in a SQLite database on a persistent volume. Traffic is served over "
+                "HTTPS. Access inside a workspace is controlled by the CEO and by per-employee permissions.",
+                "No system is perfectly secure. If you believe your account is compromised, change your password "
+                "and contact us.",
+            ]),
+            ("5. Retention and your rights", [
+                "We keep workspace data while the workspace is active and for a reasonable period afterwards for "
+                "backups and legal obligations. Proof images are deleted after the configured retention period.",
+                "You can request a copy, correction or deletion of your personal data by e-mailing "
+                f"{LEGAL_CONTACT_EMAIL} from the address on your account. We respond within a reasonable time.",
+            ]),
+            ("6. Cookies and local storage", [
+                "Tasko uses your browser's local storage for your sign-in token, theme and refresh preference. "
+                "We do not use third-party advertising cookies.",
+            ]),
+        ],
+    )
+
+
+@app.route("/refund")
+def refund_page():
+    return render_legal_document(
+        "Refunds &amp; Cancellations",
+        "This policy covers the optional Tasko Flow plan. Flow is a digital subscription that is "
+        "activated immediately after PayU confirms your payment.",
+        [
+            ("1. Before you pay", [
+                "The Flow page shows the exact monthly amount (in INR) and the people limit for your selection "
+                "before you are sent to PayU. Flow does not renew automatically, so there is no recurring charge "
+                "to cancel.",
+            ]),
+            ("2. Cancelling a payment", [
+                "If you close the PayU page or the payment fails, no Flow plan is activated. A checkout that is "
+                "not paid never charges you and simply expires.",
+            ]),
+            ("3. When we refund", [
+                "We refund duplicate charges and payments made for an order that Tasko could not activate.",
+                "Because Flow unlocks digital features immediately, change-of-mind refunds are considered only if "
+                "you contact us within 7 days of payment and the Flow features have not been substantially used.",
+                f"To request a refund, e-mail {LEGAL_CONTACT_EMAIL} with your workspace name, the payment date and "
+                "the PayU transaction reference. Approved refunds are returned to the original payment method "
+                "within 5-7 business days.",
+            ]),
+            ("4. Failed or pending payments", [
+                "If money was deducted but Flow did not activate, contact us with the transaction reference. We "
+                "check the payment with PayU and either activate Flow or refund the amount.",
+                "Bank or UPI settlement delays are handled by your bank; we will share the PayU reference so you "
+                "can follow up.",
+            ]),
+            ("5. Contact", [
+                f"Billing questions and refund requests: {LEGAL_CONTACT_EMAIL}.",
+            ]),
+        ],
+    )
+
+
 _favicon_cache = {"bytes": None}
 
 
@@ -4950,6 +5646,131 @@ def email_resend():
         if not _commit_and_send(conn, email, code, log_id):
             return jsonify(EMAIL_SEND_FAILED[0]), EMAIL_SEND_FAILED[1]
         return jsonify({"success": True, "resend_in": EMAIL_RESEND_COOLDOWN})
+
+
+# ---------------------------------------------------------------------------
+# Forgot password: a 6-digit code is e-mailed, then the new password is set. Every old login is revoked.
+# ---------------------------------------------------------------------------
+def send_reset_email(to_email, code):
+    """E-mail the password-reset code through Brevo. Returns True/False (never raises)."""
+    minutes = EMAIL_CODE_TTL // 60
+    if not EMAIL_ENABLED:
+        if EMAIL_DEV_PRINT_CODES:
+            app.logger.warning("DEV MODE: password reset code for %s is %s", to_email, code)
+            return True
+        return False
+    text = (f"Your Tasko password reset code is {code}.\n\nIt expires in {minutes} minutes. "
+            "If you didn't ask to reset your password, ignore this email - your password has not changed.")
+    html_body = (
+        '<div style="font-family:Arial,Helvetica,sans-serif;max-width:420px;margin:0 auto;padding:28px;'
+        'background:#0f1523;border-radius:16px;color:#ededef;">'
+        '<h2 style="margin:0 0 8px 0;font-size:20px;">Reset your password</h2>'
+        '<p style="margin:0 0 20px 0;color:#8a95a5;font-size:14px;line-height:1.5;">'
+        'Enter this code in Tasko to choose a new password.</p>'
+        f'<div style="font-size:34px;letter-spacing:10px;font-weight:700;text-align:center;padding:16px;'
+        f'background:#090d16;border:1px solid #1a2234;border-radius:12px;color:#ffffff;">{code}</div>'
+        f'<p style="margin:20px 0 0 0;color:#8a95a5;font-size:12px;line-height:1.5;">This code expires in {minutes} minutes. '
+        "If you didn't ask for this, ignore this email - your password has not changed.</p></div>"
+    )
+    try:
+        resp = requests.post(
+            "https://api.brevo.com/v3/smtp/email",
+            headers={"api-key": BREVO_API_KEY, "accept": "application/json", "content-type": "application/json"},
+            json={"sender": {"name": EMAIL_FROM_NAME, "email": EMAIL_FROM}, "to": [{"email": to_email}],
+                  "subject": f"{code} is your Tasko password reset code", "htmlContent": html_body, "textContent": text},
+            timeout=10,
+        )
+    except requests.RequestException:
+        app.logger.exception("Brevo request failed")
+        return False
+    if resp.status_code in (200, 201, 202):
+        return True
+    app.logger.warning("Brevo rejected the reset email: HTTP %s %s", resp.status_code, resp.text[:300])
+    return False
+
+
+@app.route("/api/password/forgot", methods=["POST"])
+@rate_limit("pw_forgot", 10, 3600)
+def password_forgot():
+    email = clean_text(get_body().get("email"), 254).lower()
+    if not EMAIL_RE.match(email):
+        return jsonify({"error": "Please enter a valid email address."}), 400
+    if not email_delivery_available():
+        return jsonify(EMAIL_NOT_SET_UP[0]), EMAIL_NOT_SET_UP[1]
+
+    # The answer is always the same, so nobody can use this form to find out who has an account.
+    same_answer = {"success": True, "resend_in": EMAIL_RESEND_COOLDOWN}
+    now_ts = int(time.time())
+    with get_db() as conn:
+        user = conn.execute("SELECT status, password_hash FROM users WHERE email = ?", (email,)).fetchone()
+        if user is None or user["status"] == "Kicked" or not user["password_hash"]:
+            return jsonify(same_answer)
+        old = conn.execute("SELECT last_sent FROM password_resets WHERE email = ?", (email,)).fetchone()
+        if old is not None and now_ts - int(old["last_sent"] or 0) < EMAIL_RESEND_COOLDOWN:
+            return jsonify(same_answer)
+        if _email_limit_error(conn, email):
+            return jsonify(same_answer)
+
+        code = _new_code()
+        conn.execute(
+            "INSERT OR REPLACE INTO password_resets (email, code_hash, expires_at, attempts, last_sent) VALUES (?, ?, ?, 0, ?)",
+            (email, _code_hash(email, code), now_ts + EMAIL_CODE_TTL, now_ts)
+        )
+        log_id = conn.execute("INSERT INTO email_log (email, ts) VALUES (?, ?)", (email, now_ts)).lastrowid
+        conn.commit()
+        if not send_reset_email(email, code):
+            conn.execute("DELETE FROM email_log WHERE id = ?", (log_id,))
+            conn.execute("DELETE FROM password_resets WHERE email = ?", (email,))
+            conn.commit()
+            return jsonify(EMAIL_SEND_FAILED[0]), EMAIL_SEND_FAILED[1]
+    return jsonify(same_answer)
+
+
+@app.route("/api/password/reset", methods=["POST"])
+@rate_limit("pw_reset", 30, 600)
+def password_reset():
+    data = get_body()
+    email = clean_text(data.get("email"), 254).lower()
+    code = clean_text(data.get("code"), 12)
+    new_password = data.get("new_password") if isinstance(data.get("new_password"), str) else ""
+    if not EMAIL_RE.match(email):
+        return jsonify({"error": "Please enter a valid email address."}), 400
+    if not re.fullmatch(r"\d{6}", code):
+        return jsonify({"error": "Please enter the 6-digit code from your email."}), 400
+    if len(new_password) < MIN_PASSWORD_LENGTH:
+        return jsonify({"error": f"Password must be at least {MIN_PASSWORD_LENGTH} characters long."}), 400
+    if len(new_password) > 128:
+        return jsonify({"error": "Password is too long (maximum 128 characters)."}), 400
+
+    now_ts = int(time.time())
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM password_resets WHERE email = ?", (email,)).fetchone()
+        if row is None:
+            return jsonify({"error": "That code is not valid. Please request a new one."}), 400
+        if now_ts > row["expires_at"]:
+            return jsonify({"error": "That code has expired. Please request a new one."}), 400
+        if row["attempts"] >= EMAIL_CODE_MAX_ATTEMPTS:
+            return jsonify({"error": "Too many wrong attempts. Please request a new code."}), 429
+        if not hmac.compare_digest(row["code_hash"], _code_hash(email, code)):
+            conn.execute("UPDATE password_resets SET attempts = attempts + 1 WHERE email = ?", (email,))
+            left = EMAIL_CODE_MAX_ATTEMPTS - (row["attempts"] + 1)
+            if left <= 0:
+                return jsonify({"error": "Incorrect code. Please request a new one."}), 400
+            return jsonify({"error": f"Incorrect code. {left} {'try' if left == 1 else 'tries'} left."}), 400
+
+        user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if user is None or user["status"] == "Kicked":
+            conn.execute("DELETE FROM password_resets WHERE email = ?", (email,))
+            return jsonify({"error": "That code is not valid. Please request a new one."}), 400
+        conn.execute(
+            "UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 0) + 1 WHERE email = ?",
+            (generate_password_hash(new_password), email)
+        )
+        conn.execute("DELETE FROM password_resets WHERE email = ?", (email,))
+        log_history(conn, user["company_id"], f"{user['name']} reset their password")
+        fresh = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        user_dict = serialize_user(fresh)
+        return jsonify({"success": True, "user": user_dict, "token": create_token(user_dict)})
 
 
 # Used so a wrong email takes about as long as a wrong password (prevents guessing which emails exist).
@@ -5394,6 +6215,8 @@ def verify_proof():
     mime_type = ALLOWED_IMAGE_TYPES.get(detected_format)
     if not mime_type:
         return jsonify({"error": "Please upload a JPG, PNG or WEBP image."}), 400
+    image_bytes, mime_type, detected_format = shrink_proof_image(image_bytes, detected_format)
+    cleanup_old_proofs()
 
     # --- Look up the task (then release the database while the AI thinks) ---
     with get_db() as conn:
@@ -5407,6 +6230,14 @@ def verify_proof():
 
     if not client:
         return jsonify({"error": "AI verification is not set up yet. Ask your workspace owner to add the GEMINI_API_KEY."}), 503
+
+    # Daily AI allowance (a failed AI call is refunded below, so outages never use it up).
+    with get_db() as conn:
+        limit_error = ai_limit_error(conn, str(user["company_id"]))
+        if limit_error:
+            return jsonify({"error": limit_error[0]}), limit_error[1]
+        ai_log_id = conn.execute("INSERT INTO ai_log (company_id, ts) VALUES (?, ?)",
+                                 (str(user["company_id"]), int(time.time()))).lastrowid
 
     description = task["description"] or ""
     prompt = (
@@ -5451,6 +6282,8 @@ def verify_proof():
                 model_retired = False
 
     if not isinstance(evaluation, dict):
+        with get_db() as conn:
+            conn.execute("DELETE FROM ai_log WHERE id = ?", (ai_log_id,))
         if model_retired:
             app.logger.error("Every configured Gemini model is unavailable: %s", GEMINI_MODELS)
             return jsonify({
@@ -5910,13 +6743,12 @@ def delete_team():
 
 
 # ---------------------------------------------------------------------------
-# Flow plan: status, employee requests and provider-agnostic checkout
+# Flow plan: status, employee requests and PayU checkout/webhooks
 # ---------------------------------------------------------------------------
-# The payment layer is intentionally dumb right now. "mock" creates a checkout
-# token and /api/flow/confirm activates the plan. To add Razorpay (or any other
-# gateway), create its order in create_flow_checkout(), return its checkout link
-# to the browser, and have its webhook verify the signature and then call
-# activate_flow_plan(...) with the session's company_id.
+# A CEO starts a checkout (priced and hashed on the server), pays on PayU's hosted
+# page, and PayU posts back to /api/payu/success or /api/payu/failure. The same
+# verified handler also serves the dashboard webhook at /api/payu/webhook, so a
+# duplicate or replayed callback can never extend Flow twice.
 @app.route("/api/flow/status", methods=["GET"])
 @require_auth
 def flow_status():
@@ -6046,94 +6878,284 @@ def resolve_flow_request():
 @app.route("/api/flow/checkout", methods=["POST"])
 @require_auth
 def start_flow_checkout():
-    """Create a checkout session. Only the CEO can start an upgrade."""
+    """Price the plan on the server and hand the browser a signed PayU form. CEO only."""
     user = request.current_user
     if user["status"] != "Approved":
         return jsonify({"error": "Account pending approval."}), 403
     if user["role"] != "CEO":
         return jsonify({"error": "Only the workspace CEO can pay for Flow."}), 403
-    if FLOW_PAYMENT_PROVIDER != "mock":
-        return jsonify({
-            "error": "Payments are not configured yet. Please try again later.",
-            "code": "provider_unavailable",
-        }), 503
 
     data = get_body()
-    billing_mode = data.get("billing_mode")
+    billing_mode = normalize_billing_mode(data.get("billing_mode"))
     headcount_tier = clean_text(data.get("headcount_tier"), 20)
     requested_limit = parse_int(data.get("company_size"))
-    if billing_mode not in ("individual", "company"):
-        return jsonify({"error": "Please choose individual or company billing."}), 400
+    if billing_mode is None:
+        return jsonify({"error": "Please choose per-seat or company billing."}), 400
 
     try:
         with get_db() as conn:
+            # Re-check capacity inside the transaction that reads the workspace state.
             if requested_limit is not None:
                 used = workspace_seat_usage(conn, str(user["company_id"]))
                 if requested_limit < used:
                     return jsonify({"error": f"You already have {used} people in the workspace."}), 400
             checkout = create_flow_checkout(conn, user, billing_mode, headcount_tier, requested_limit)
+    except FlowPaymentUnavailable as exc:
+        return jsonify({"error": str(exc), "code": "payu_not_configured"}), 503
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
     return jsonify({"success": True, "checkout": checkout})
 
 
-@app.route("/api/flow/confirm", methods=["POST"])
+@app.route("/api/flow/checkout/<checkout_id>", methods=["GET"])
 @require_auth
-def confirm_flow_checkout():
-    """Mock provider confirmation. A real gateway would expose a signed webhook instead."""
+def get_flow_checkout(checkout_id):
+    """Poll one of this workspace's checkouts (the UI uses it after returning from PayU)."""
     user = request.current_user
     if user["status"] != "Approved":
         return jsonify({"error": "Account pending approval."}), 403
     if user["role"] != "CEO":
-        return jsonify({"error": "Only the workspace CEO can activate Flow."}), 403
+        return jsonify({"error": "Only the workspace CEO can view Flow payments."}), 403
 
-    checkout_id = clean_text(get_body().get("checkout_id"), 120)
-    if not checkout_id:
-        return jsonify({"error": "Missing checkout reference."}), 400
-
-    now_ts = int(time.time())
-    company_id = str(user["company_id"])
     with get_db() as conn:
         session = conn.execute(
             "SELECT * FROM checkout_sessions WHERE id = ? AND company_id = ?",
-            (checkout_id, company_id)
+            (clean_text(checkout_id, 120), str(user["company_id"]))
         ).fetchone()
         if not session:
-            return jsonify({"error": "Checkout not found. Please start again."}), 404
-        if session["status"] != "pending":
-            return jsonify({"error": "This checkout was already used. Please start again."}), 409
-        if int(session["expires_at"]) <= now_ts:
-            conn.execute("UPDATE checkout_sessions SET status = 'expired' WHERE id = ?", (checkout_id,))
-            return jsonify({"error": "This checkout expired. Please start again."}), 400
-        if session["provider"] != "mock":
-            return jsonify({
-                "error": "This checkout must be completed on the payment provider.",
-                "code": "provider_confirmation_required",
-            }), 409
+            return jsonify({"error": "Checkout not found."}), 404
+        flow = flow_plan_status(conn, str(user["company_id"]))
 
-        expires_at = activate_flow_plan(
-            conn, company_id, session["billing_mode"], session["headcount_tier"],
-            int(session["seats"]), "mock", checkout_id[:12],
-            seat_limit=int(session["seat_limit"] or 0) or None
-        )
-        conn.execute(
-            "UPDATE checkout_sessions SET status = 'paid', paid_at = ? WHERE id = ?",
-            (now_ts, checkout_id)
-        )
-        conn.execute(
-            "UPDATE checkout_sessions SET status = 'cancelled' "
-            "WHERE company_id = ? AND status = 'pending' AND id != ?",
-            (company_id, checkout_id)
-        )
-        flow = flow_plan_status(conn, company_id)
-
+    now_ts = int(time.time())
     return jsonify({
         "success": True,
+        "checkout": {
+            "checkout_id": session["id"],
+            "txnid": session["payu_txnid"],
+            "status": session["status"],
+            "billing_mode": session["billing_mode"],
+            "headcount_tier": session["headcount_tier"],
+            "seats": int(session["seats"]),
+            "seat_limit": int(session["seat_limit"] or 0),
+            "amount_paise": int(session["amount_paise"]),
+            "amount": paise_to_payu_amount(session["amount_paise"]),
+            "currency": session["currency"],
+            "expired": session["status"] == "pending" and int(session["expires_at"]) <= now_ts,
+            "created_at": int(session["created_at"]),
+            "paid_at": int(session["paid_at"]) if session["paid_at"] else None,
+        },
         "flow": flow,
-        "expires_at": expires_at,
-        "message": "Flow is now active for this workspace.",
     })
+
+
+# ---------------------------------------------------------------------------
+# PayU server-to-server confirmation (surl, furl and dashboard webhook)
+# ---------------------------------------------------------------------------
+PAYU_SUCCESS_STATUS = "success"
+PAYU_FAILURE_STATUSES = {
+    "failure", "failed", "cancel", "cancelled", "usercancel", "user_cancelled",
+    "declined", "auth_failed", "invalid",
+}
+
+
+def _payu_callback_fields():
+    """Collect PayU's reply from a form POST (browser redirect) or a JSON webhook."""
+    fields = {}
+    for key, value in request.form.items():
+        fields[str(key)] = str(value)
+    body = request.get_json(silent=True)
+    if isinstance(body, dict):
+        if isinstance(body.get("data"), dict):
+            body = body["data"]
+        for key, value in body.items():
+            if isinstance(value, (str, int, float, bool)):
+                fields.setdefault(str(key), str(value))
+    return fields
+
+
+def _payu_raw_summary(fields):
+    """A small, safe copy of PayU's reply for the audit trail (never the salt)."""
+    keep = ("txnid", "mihpayid", "status", "unmappedstatus", "amount", "mode", "bank_ref_num",
+            "error", "error_Message", "PG_TYPE", "addedon", "udf1", "udf2", "udf3", "udf4", "udf5")
+    summary = {key: str(fields.get(key, ""))[:200] for key in keep if fields.get(key) not in (None, "")}
+    return json.dumps(summary, ensure_ascii=False)[:4000]
+
+
+def _verify_payu_reply(fields):
+    """Validate key + reverse SHA-512 hash. Returns an error string, or None when valid."""
+    config_error = payu_config_error()
+    if config_error:
+        return config_error
+    received_key = str(fields.get("key") or "")
+    if not _hashes_equal(received_key, PAYU_MERCHANT_KEY):
+        return "PayU reply used a different merchant key."
+    if not str(fields.get("txnid") or "").strip():
+        return "PayU reply is missing txnid."
+    if not str(fields.get("hash") or "").strip():
+        return "PayU reply is missing the hash."
+    if not str(fields.get("status") or "").strip():
+        return "PayU reply is missing the status."
+    if fields.get("amount") in (None, ""):
+        return "PayU reply is missing the amount."
+    expected = payu_response_hash(fields, PAYU_MERCHANT_SALT)
+    if not _hashes_equal(expected, fields.get("hash")):
+        return "PayU reply hash did not match."
+    return None
+
+
+def process_payu_payment(fields):
+    """Verify a PayU reply and update the checkout + plan exactly once.
+
+    Returns (result_dict, http_status). The plan is activated only for a
+    verified ``status=success`` reply whose amount matches the server-side price.
+    A duplicate callback finds the row already paid and does not extend again.
+    """
+    error = _verify_payu_reply(fields)
+    if error:
+        return {"ok": False, "status": "invalid", "error": error}, 400
+
+    txnid = str(fields.get("txnid") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", txnid):
+        return {"ok": False, "status": "invalid", "error": "Malformed txnid."}, 400
+    payu_status = clean_text(fields.get("status"), 40).lower()
+    amount_paise = payu_amount_to_paise(fields.get("amount"))
+    if amount_paise is None:
+        return {"ok": False, "status": "invalid", "error": "Malformed amount."}, 400
+
+    now_ts = int(time.time())
+    raw_summary = _payu_raw_summary(fields)
+
+    with get_db() as conn:
+        # Take the write lock up front. Two workers may receive the PayU webhook and the
+        # browser sURL at the same instant; BEGIN IMMEDIATE serialises them so only one
+        # can flip the row from pending to paid and activate the plan.
+        conn.execute("BEGIN IMMEDIATE")
+        session = conn.execute(
+            "SELECT * FROM checkout_sessions WHERE payu_txnid = ?", (txnid,)
+        ).fetchone()
+        if not session:
+            return {"ok": False, "status": "invalid", "error": "Unknown PayU transaction."}, 404
+        if (session["provider"] or "") != "payu":
+            return {"ok": False, "status": "invalid", "error": "Checkout does not belong to PayU."}, 409
+        # A sandbox payment must never activate a live plan (or the other way round).
+        if session["payu_mode"] and session["payu_mode"] != PAYU_ENV:
+            return {"ok": False, "status": "invalid",
+                    "error": "PayU mode mismatch for this checkout."}, 409
+
+        # Already activated: acknowledge every later reply (success, retry or a stale
+        # failure page) without touching the plan again.
+        if session["status"] == "paid":
+            return {"ok": True, "status": "success", "activated": False,
+                    "already_processed": True, "txnid": txnid}, 200
+
+        stored_amount = int(session["amount_paise"])
+        if amount_paise != stored_amount:
+            # Hash is valid but the money does not match our price: never activate.
+            conn.execute(
+                "UPDATE checkout_sessions SET status = 'failed', payu_status = ?, verified_at = ?, "
+                "raw_response = ?, failure_reason = ? WHERE id = ? AND status = 'pending'",
+                (payu_status, now_ts, raw_summary,
+                 f"Amount mismatch: expected {stored_amount} paise, got {amount_paise} paise.", session["id"])
+            )
+            return {"ok": False, "status": "failed",
+                    "error": "Paid amount does not match this checkout."}, 400
+
+        if payu_status == PAYU_SUCCESS_STATUS:
+            changed = conn.execute(
+                "UPDATE checkout_sessions SET status = 'paid', paid_at = ?, verified_at = ?, "
+                "payu_status = ?, raw_response = ?, failure_reason = '' "
+                "WHERE id = ? AND status = 'pending'",
+                (now_ts, now_ts, payu_status, raw_summary, session["id"])
+            ).rowcount
+            if changed == 1:
+                expires_at = activate_flow_plan(
+                    conn, session["company_id"], session["billing_mode"], session["headcount_tier"],
+                    int(session["seats"]), "payu", txnid,
+                    seat_limit=int(session["seat_limit"] or 0) or None
+                )
+                conn.execute(
+                    "UPDATE checkout_sessions SET activated_at = ? WHERE id = ?", (now_ts, session["id"])
+                )
+                return {
+                    "ok": True, "status": "success", "activated": True, "already_processed": False,
+                    "txnid": txnid, "expires_at": expires_at,
+                }, 200
+
+            current = conn.execute(
+                "SELECT status FROM checkout_sessions WHERE id = ?", (session["id"],)
+            ).fetchone()
+            if current and current["status"] == "paid":
+                # A replay/webhook duplicate for an already-activated payment: no second extension.
+                return {"ok": True, "status": "success", "activated": False,
+                        "already_processed": True, "txnid": txnid}, 200
+            return {"ok": False, "status": "ignored",
+                    "error": "This checkout is no longer pending."}, 409
+
+        if payu_status in PAYU_FAILURE_STATUSES:
+            conn.execute(
+                "UPDATE checkout_sessions SET status = 'failed', payu_status = ?, verified_at = ?, "
+                "raw_response = ?, failure_reason = ? WHERE id = ? AND status = 'pending'",
+                (payu_status, now_ts, raw_summary,
+                 clean_text(fields.get("error_Message") or fields.get("error") or payu_status, 300),
+                 session["id"])
+            )
+            return {"ok": True, "status": "failed", "activated": False, "txnid": txnid}, 200
+
+        # Anything else (pending / in progress / unexpected wording) never activates Flow.
+        conn.execute(
+            "UPDATE checkout_sessions SET payu_status = ?, verified_at = ?, raw_response = ? "
+            "WHERE id = ? AND status = 'pending'",
+            (payu_status, now_ts, raw_summary, session["id"])
+        )
+        return {"ok": True, "status": "pending", "activated": False, "txnid": txnid}, 200
+
+
+def _flow_result_redirect(result):
+    """Send the browser back into the Tasko app with a simple, safe status flag."""
+    state = result.get("status") if result.get("ok") else "invalid"
+    if result.get("already_processed"):
+        state = "success"
+    if state not in ("success", "failed", "pending", "invalid"):
+        state = "invalid"
+    query = {"flow": state}
+    txnid = result.get("txnid")
+    if txnid and re.fullmatch(r"[A-Za-z0-9_-]{1,50}", txnid):
+        query["txnid"] = txnid
+    base = PUBLIC_BASE_URL or ""
+    return redirect(f"{base}/app?{urlencode(query)}", code=303)
+
+
+@app.route("/api/payu/success", methods=["POST", "GET"])
+def payu_success_callback():
+    """PayU's success URL (browser redirect). Unauthenticated by design: the hash is the proof."""
+    fields = _payu_callback_fields()
+    if not fields:
+        return _flow_result_redirect({"ok": True, "status": "pending"})
+    result, _status_code = process_payu_payment(fields)
+    return _flow_result_redirect(result)
+
+
+@app.route("/api/payu/failure", methods=["POST", "GET"])
+def payu_failure_callback():
+    """PayU's failure/cancel URL (browser redirect). Never activates Flow."""
+    fields = _payu_callback_fields()
+    if not fields:
+        return _flow_result_redirect({"ok": True, "status": "failed"})
+    result, _status_code = process_payu_payment(fields)
+    return _flow_result_redirect(result)
+
+
+@app.route("/api/payu/webhook", methods=["POST"])
+def payu_webhook():
+    """PayU dashboard webhook (server-to-server). Same hash check, no double activation."""
+    fields = _payu_callback_fields()
+    if not fields:
+        return "missing payload", 400
+    result, status_code = process_payu_payment(fields)
+    if result.get("ok"):
+        return "OK", 200
+    return result.get("error", "rejected"), status_code
 
 
 # ---------------------------------------------------------------------------
