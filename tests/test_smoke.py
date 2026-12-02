@@ -943,6 +943,21 @@ def test_expired_flow_plan_locks_the_features_again(client):
     assert client.post("/api/chat", headers=auth(ceo["token"]), json={"text": "hi"}).status_code == 402
 
 
+def test_checkout_reports_a_locked_database_clearly(client, monkeypatch):
+    """A busy SQLite volume must not leave the payment button spinning."""
+    import sqlite3
+
+    ceo = signup(client, "LockPay", "lockpay@flow.test", company_name="Lock Pay")
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Tasko, "create_flow_checkout", locked)
+    response = start_flow_checkout(client, ceo["token"])
+    assert response.status_code == 503
+    assert response.get_json()["code"] == "db_busy"
+
+
 def test_payu_json_webhook_is_accepted(client):
     """PayU docs disagree on form vs JSON webhooks, so both are supported."""
     ceo = signup(client, "JsonPay", "jsonpay@flow.test", company_name="Json Pay")

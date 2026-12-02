@@ -19,7 +19,7 @@ from urllib.parse import urlencode, urlsplit
 
 import jwt
 import requests
-from flask import Flask, jsonify, redirect, request, render_template, render_template_string, send_file
+from flask import Flask, g, jsonify, redirect, request, render_template, render_template_string, send_file
 from google import genai
 from google.genai import types
 from PIL import Image, ImageDraw
@@ -1311,8 +1311,32 @@ def add_security_headers(response):
     # Only send HSTS when the request really arrived over HTTPS (proxy sets X-Forwarded-Proto).
     if request.is_secure:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-    if request.path.startswith("/api/"):
+    # Never cache the app shell (stale JS after a deploy) or API responses.
+    if request.path == "/app" or request.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.before_request
+def _mark_request_start():
+    g.request_started = time.perf_counter()
+
+
+@app.after_request
+def _log_slow_or_payment_requests(response):
+    """Write timing to the Railway logs for payment calls and anything slow.
+
+    This is how we find a SQLite lock or a slow proxy without guessing: the line
+    shows the endpoint, status and exact seconds spent on the server.
+    """
+    started = getattr(g, "request_started", None)
+    if started is None:
+        return response
+    elapsed = time.perf_counter() - started
+    path = request.path
+    if path.startswith("/api/flow") or path.startswith("/api/payu") or elapsed >= 2.0:
+        app.logger.warning("TIMING %s %s -> %s in %.3fs",
+                           request.method, path, response.status_code, elapsed)
     return response
 
 
@@ -3652,10 +3676,14 @@ HTML_TEMPLATE = r"""
             if (btn) btn.disabled = true;
             showFlowPaymentNotice("");
             showLoader("Preparing secure PayU checkout...");
+            // A stuck request must surface an error instead of spinning forever.
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 25000);
             try {
                 const res = await apiFetch("/api/flow/checkout", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
+                    signal: controller.signal,
                     body: JSON.stringify({
                         billing_mode: flowBillingMode,
                         headcount_tier: flowHeadcountTier,
@@ -3692,9 +3720,15 @@ HTML_TEMPLATE = r"""
                 document.body.appendChild(form);
                 form.submit();
             } catch (err) {
-                showToast("Network error. Please try again.", "error");
-                showFlowPaymentNotice("Could not reach the payment gateway. Please try again.", true);
+                if (err && err.name === "AbortError") {
+                    showToast("The payment server took too long to respond. Please try again.", "error");
+                    showFlowPaymentNotice("The payment server took too long (>25s). Please try again.", true);
+                } else {
+                    showToast("Network error. Please try again.", "error");
+                    showFlowPaymentNotice("Could not reach the payment gateway. Please try again.", true);
+                }
             } finally {
+                clearTimeout(timeoutId);
                 hideLoader();
                 if (btn) btn.disabled = false;
             }
@@ -6894,6 +6928,9 @@ def start_flow_checkout():
 
     try:
         with get_db() as conn:
+            # A payment should never hang behind a long lock. If SQLite is busy for
+            # more than a few seconds, fail clearly and let the CEO retry.
+            conn.execute("PRAGMA busy_timeout = 8000")
             # Re-check capacity inside the transaction that reads the workspace state.
             if requested_limit is not None:
                 used = workspace_seat_usage(conn, str(user["company_id"]))
@@ -6902,6 +6939,12 @@ def start_flow_checkout():
             checkout = create_flow_checkout(conn, user, billing_mode, headcount_tier, requested_limit)
     except FlowPaymentUnavailable as exc:
         return jsonify({"error": str(exc), "code": "payu_not_configured"}), 503
+    except sqlite3.OperationalError:
+        app.logger.exception("Flow checkout could not get the database lock")
+        return jsonify({
+            "error": "The workspace database is busy right now. Please try again in a few seconds.",
+            "code": "db_busy",
+        }), 503
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
