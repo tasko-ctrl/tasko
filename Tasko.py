@@ -3534,6 +3534,7 @@ HTML_TEMPLATE = r"""
         function renderFlowPricing() {
             const grid = document.getElementById("flowHeadcountGrid");
             if (!grid) return;
+            const flow = currentFlow || {};
             const pricing = flowPricing();
             if (!pricing.tiers.includes(flowHeadcountTier)) flowHeadcountTier = pricing.requiredTier;
             if (!tierHolds(flowHeadcountTier, pricing.seatLimit)) flowHeadcountTier = pricing.requiredTier;
