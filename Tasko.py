@@ -2408,6 +2408,12 @@ HTML_TEMPLATE = r"""
                         Secure checkout by PayU. You will be redirected to PayU's payment page.
                     </div>
                     <div class="flow-note hidden" id="flowPaymentNotice"></div>
+                    <div style="margin-top:10px; display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
+                        <a href="#" onclick="toggleFlowDiagnostics(); return false;" style="font-size:0.78em; color:var(--subtext);">Payment diagnostics</a>
+                        <a href="#" onclick="startFlowCheckout(); return false;" style="font-size:0.78em; color:var(--subtext);">Run payment test</a>
+                    </div>
+                    <pre id="flowDiag" class="flow-note hidden"
+                         style="white-space:pre-wrap; font-family:ui-monospace,Consolas,monospace; font-size:0.72em; line-height:1.55; max-height:230px; overflow:auto;"></pre>
                 </div>
 
                 <div id="flowEmployeeCard" class="card hidden">
@@ -3668,9 +3674,43 @@ HTML_TEMPLATE = r"""
             notice.style.color = isError ? "#f87171" : "#34d399";
         }
 
+        // --- Payment diagnostics (visible on the page, no DevTools needed) ---
+        let flowDiagOpen = false;
+        function flowDiagLine(message) {
+            const box = document.getElementById("flowDiag");
+            if (!box) return;
+            const time = new Date().toLocaleTimeString([], { hour12: false });
+            box.textContent += `[${time}] ${message}\n`;
+            box.scrollTop = box.scrollHeight;
+            if (!flowDiagOpen) {
+                flowDiagOpen = true;
+                box.classList.remove("hidden");
+            }
+        }
+        window.toggleFlowDiagnostics = function() {
+            const box = document.getElementById("flowDiag");
+            if (!box) return;
+            flowDiagOpen = box.classList.contains("hidden");
+            box.classList.toggle("hidden", !flowDiagOpen);
+        };
+        window.addEventListener("error", function(event) {
+            flowDiagLine("JS ERROR: " + (event.message || "unknown") + " (" +
+                String(event.filename || "").split("/").pop() + ":" + (event.lineno || 0) + ")");
+        });
+        window.addEventListener("unhandledrejection", function(event) {
+            const reason = event.reason;
+            flowDiagLine("PROMISE ERROR: " + (reason && (reason.message || reason)));
+        });
+        document.addEventListener("click", function(event) {
+            const btn = event.target && event.target.closest ? event.target.closest("#flowCheckoutBtn") : null;
+            if (btn) flowDiagLine("click on Upgrade button (disabled=" + btn.disabled + ")");
+        }, true);
+
         window.startFlowCheckout = async function() {
+            flowDiagLine("startFlowCheckout() billing=" + flowBillingMode + " tier=" + flowHeadcountTier);
             if (!isCEOUser()) {
                 showToast("Only the workspace CEO can upgrade to Flow.", "error");
+                flowDiagLine("stopped: current user is not the CEO");
                 return;
             }
             const btn = document.getElementById("flowCheckoutBtn");
@@ -3681,6 +3721,7 @@ HTML_TEMPLATE = r"""
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 25000);
             try {
+                flowDiagLine("POST /api/flow/checkout (25s timeout)");
                 const res = await apiFetch("/api/flow/checkout", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -3691,18 +3732,23 @@ HTML_TEMPLATE = r"""
                         company_size: flowRequestedCompanySize || undefined
                     })
                 });
+                flowDiagLine("server replied HTTP " + res.status);
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) {
+                    flowDiagLine("refused: " + (data.error || ("HTTP " + res.status)));
                     showToast(data.error || "Could not start the PayU checkout.", "error");
                     showFlowPaymentNotice(data.error || "Could not start the PayU checkout.", true);
                     return;
                 }
                 const checkout = data.checkout;
                 if (!checkout || !checkout.action || !checkout.params) {
+                    flowDiagLine("incomplete checkout payload");
                     showToast("The payment gateway returned an incomplete response.", "error");
                     showFlowPaymentNotice("The payment gateway returned an incomplete response. Please try again.", true);
                     return;
                 }
+                flowDiagLine("checkout " + checkout.txnid + " Rs " + checkout.amount +
+                             " -> " + checkout.action);
                 pendingFlowCheckout = checkout;
                 // PayU hosted checkout is a plain HTML form POST. The browser leaves Tasko
                 // and returns to /app?flow=success|failed|pending after PayU processes it.
@@ -3719,8 +3765,11 @@ HTML_TEMPLATE = r"""
                     form.appendChild(input);
                 });
                 document.body.appendChild(form);
+                flowDiagLine("submitting PayU form now...");
                 form.submit();
+                flowDiagLine("form.submit() returned; if no redirect, the browser blocked it");
             } catch (err) {
+                flowDiagLine("request failed: " + (err && err.name) + " " + (err && err.message));
                 if (err && err.name === "AbortError") {
                     showToast("The payment server took too long to respond. Please try again.", "error");
                     showFlowPaymentNotice("The payment server took too long (>25s). Please try again.", true);
@@ -3744,6 +3793,7 @@ HTML_TEMPLATE = r"""
             }
             const outcome = params.get("flow");
             if (!outcome) return;
+            flowDiagLine("returned from PayU: flow=" + outcome);
             params.delete("flow");
             params.delete("txnid");
             const remaining = params.toString();
