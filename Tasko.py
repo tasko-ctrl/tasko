@@ -3809,9 +3809,11 @@ HTML_TEMPLATE = r"""
             }
             const outcome = params.get("flow");
             if (!outcome) return;
-            flowDiagLine("returned from PayU: flow=" + outcome);
+            const reason = params.get("reason") || "";
+            flowDiagLine("returned from PayU: flow=" + outcome + (reason ? " reason=" + reason : ""));
             params.delete("flow");
             params.delete("txnid");
+            params.delete("reason");
             const remaining = params.toString();
             try {
                 window.history.replaceState({}, "", window.location.pathname + (remaining ? "?" + remaining : ""));
@@ -3839,8 +3841,10 @@ HTML_TEMPLATE = r"""
                     loadDashboardData();
                 }, 8000);
             } else {
-                showFlowPaymentNotice("We could not verify that payment. If money was deducted, contact support with the transaction reference.", true);
-                showToast("Payment could not be verified.", "error");
+                const detail = reason ? " Reason: " + reason + "." : "";
+                showFlowPaymentNotice("We could not verify that payment." + detail +
+                    " If money was deducted, contact support with the transaction reference.", true);
+                showToast("Payment could not be verified" + (reason ? " (" + reason + ")" : "") + ".", "error");
                 await loadFlowStatus();
             }
             if (isCEOUser()) {
@@ -7123,6 +7127,16 @@ def process_payu_payment(fields):
     """
     error = _verify_payu_reply(fields)
     if error:
+        # Log only non-secret fields; never the hash or salt.
+        app.logger.warning(
+            "PAYU verify failed: %s | txnid=%r status=%r amount=%r key_present=%s "
+            "udf1-5=%r/%r/%r/%r/%r additional_charges=%r",
+            error, str(fields.get("txnid"))[:60], str(fields.get("status"))[:20],
+            str(fields.get("amount"))[:20], bool(fields.get("key")),
+            str(fields.get("udf1"))[:40], str(fields.get("udf2"))[:40],
+            str(fields.get("udf3"))[:40], str(fields.get("udf4"))[:40],
+            str(fields.get("udf5"))[:40], str(fields.get("additional_charges"))[:20]
+        )
         return {"ok": False, "status": "invalid", "error": error}, 400
 
     txnid = str(fields.get("txnid") or "").strip()
@@ -7232,6 +7246,8 @@ def _flow_result_redirect(result):
     txnid = result.get("txnid")
     if txnid and re.fullmatch(r"[A-Za-z0-9_-]{1,50}", txnid):
         query["txnid"] = txnid
+    if not result.get("ok") and result.get("error"):
+        query["reason"] = clean_text(result["error"], 140)
     base = PUBLIC_BASE_URL or ""
     return redirect(f"{base}/app?{urlencode(query)}", code=303)
 

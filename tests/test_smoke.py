@@ -822,6 +822,11 @@ def test_payu_rejects_a_tampered_hash(client):
     forged["hash"] = "0" * 128
     rejected = client.post("/api/payu/webhook", data=forged)
     assert rejected.status_code == 400
+    # The browser redirect carries a short reason so the UI can explain the refusal.
+    redirected = client.post("/api/payu/success", data=forged)
+    assert redirected.status_code == 303
+    assert "flow=invalid" in redirected.headers["Location"]
+    assert "reason=" in redirected.headers["Location"]
     flow = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
     assert flow["active"] is False and flow["tier"] == "free"
 
