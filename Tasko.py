@@ -1285,15 +1285,6 @@ def add_security_headers(response):
     # CSP: allow only our own origin.
     # The app itself is a single server-rendered page with inline <script> and
     # inline onclick handlers, so 'unsafe-inline' is required for them to run.
-    # PayU's hosted checkout is reached with a cross-origin form POST, so the CSP must
-    # allow the configured gateway origin in addition to our own.
-    form_action = "'self'"
-    try:
-        payment_origin = urlsplit(payu_payment_url())
-        if payment_origin.scheme in ("http", "https") and payment_origin.netloc:
-            form_action = f"'self' {payment_origin.scheme}://{payment_origin.netloc}"
-    except Exception:
-        pass
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; "
@@ -1305,7 +1296,10 @@ def add_security_headers(response):
         "frame-src 'none'; "
         "object-src 'none'; "
         "base-uri 'self'; "
-        f"form-action {form_action}; "
+        # PayU's hosted checkout redirects through its own and bank/UPI hosts. A narrow
+        # form-action allowlist can block that navigation in Chrome, so forms are not
+        # origin-restricted here (the app has no untrusted HTML forms).
+        "form-action *; "
         "frame-ancestors 'none';",
     )
     # Only send HSTS when the request really arrived over HTTPS (proxy sets X-Forwarded-Proto).
@@ -3705,6 +3699,9 @@ HTML_TEMPLATE = r"""
             const btn = event.target && event.target.closest ? event.target.closest("#flowCheckoutBtn") : null;
             if (btn) flowDiagLine("click on Upgrade button (disabled=" + btn.disabled + ")");
         }, true);
+        document.addEventListener("securitypolicyviolation", function(event) {
+            flowDiagLine("CSP BLOCK: " + event.violatedDirective + " -> " + (event.blockedURI || "?"));
+        });
 
         window.startFlowCheckout = async function() {
             flowDiagLine("startFlowCheckout() billing=" + flowBillingMode + " tier=" + flowHeadcountTier);
@@ -3768,6 +3765,25 @@ HTML_TEMPLATE = r"""
                 flowDiagLine("submitting PayU form now...");
                 form.submit();
                 flowDiagLine("form.submit() returned; if no redirect, the browser blocked it");
+                setTimeout(function() {
+                    if (document.visibilityState === "hidden") return;
+                    flowDiagLine("still here 2.5s after submit: browser blocked the PayU navigation");
+                    const notice = document.getElementById("flowPaymentNotice");
+                    if (!notice) return;
+                    notice.classList.remove("hidden");
+                    notice.style.color = "#fbbf24";
+                    notice.textContent = "Your browser did not open PayU. Click below to try again.";
+                    const retry = document.createElement("button");
+                    retry.type = "button";
+                    retry.textContent = "Open PayU payment page";
+                    retry.style.cssText = "width:auto; margin-top:10px; padding:10px 18px;";
+                    retry.onclick = function() {
+                        flowDiagLine("manual PayU button clicked");
+                        form.submit();
+                    };
+                    notice.appendChild(document.createElement("br"));
+                    notice.appendChild(retry);
+                }, 2500);
             } catch (err) {
                 flowDiagLine("request failed: " + (err && err.name) + " " + (err && err.message));
                 if (err && err.name === "AbortError") {

@@ -175,7 +175,7 @@ def test_landing_and_app_pages(client):
     assert "Simulate successful payment" not in page
     # PayU's cross-origin form POST must survive the CSP.
     csp = client.get("/app").headers["Content-Security-Policy"]
-    assert "form-action 'self' https://test.payu.in" in csp
+    assert "form-action *" in csp
 
 
 def test_ceo_can_create_workspace_and_task(client):
