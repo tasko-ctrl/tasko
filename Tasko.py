@@ -3,6 +3,7 @@ import binascii
 import datetime
 import hashlib
 import hmac
+import html as html_lib
 import io
 import json
 import os
@@ -19,9 +20,11 @@ from urllib.parse import urlencode, urlsplit
 
 import jwt
 import requests
-from flask import Flask, g, jsonify, redirect, request, render_template, render_template_string, send_file
+from flask import (Flask, abort, g, jsonify, redirect, request, render_template,
+                   render_template_string, send_file, url_for)
 from google import genai
 from google.genai import types
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from PIL import Image, ImageDraw
 from PIL import ImageOps
 from pydantic import BaseModel, Field
@@ -99,6 +102,16 @@ def load_secret_key():
 
 
 SECRET_KEY = load_secret_key()
+
+# --- PC-locked admin console -------------------------------------------------
+# Set ADMIN_DEVICE_SECRET to a long random string in Railway. When it is empty the
+# whole /admin/* area is disabled and answers 404, so it cannot be discovered.
+ADMIN_DEVICE_SECRET = (os.environ.get("ADMIN_DEVICE_SECRET") or "").strip()
+ADMIN_COOKIE_NAME = "tasko_admin_device"
+ADMIN_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
+# Signed with SECRET_KEY, so rotating SECRET_KEY invalidates every admin PC.
+_admin_device_serializer = URLSafeTimedSerializer(SECRET_KEY, salt="tasko-admin-device-v1")
+
 GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip() or None
 
 # Gemini models are retired from time to time, so these are configurable. The app tries them in order.
@@ -175,28 +188,28 @@ FLOW_GATED_FEATURES = {
     "employee_permissions": "Employee permissions",
     "team_chat": "Team chat",
 }
-FLOW_HEADCOUNT_TIERS = ["2-10", "10-50", "50-100", "100-200", "200+"]
+FLOW_HEADCOUNT_TIERS = ["1-50", "51-100"]
 FLOW_COMPANY_PRICES = {          # whole-company monthly price in rupees
-    "2-10": 499,
-    "10-50": 699,
-    "50-100": 899,
-    "100-200": 1099,
-    "200+": 1599,
+    "51-100": 7999,
 }
-# The selected band is also the people limit: a company on "2-10" can hold at
-# most 10 people. None means no practical ceiling for the 200+ band.
+# The number of people each self-serve tier can cover.
 FLOW_TIER_MAX_SEATS = {
-    "2-10": 10,
-    "10-50": 50,
-    "50-100": 100,
-    "100-200": 200,
-    "200+": None,
+    "1-50": 50,
+    "51-100": 100,
 }
+# A self-serve plan can never cover more than 100 people. Above that, Flow is
+# sold by the team and checkout is disabled.
+FLOW_SELF_SERVE_MAX_SEATS = 100
 FLOW_MAX_COMPANY_SIZE = 100000
 DEFAULT_SEAT_LIMIT = 10          # used only for old workspaces that never chose a size
-FLOW_PER_SEAT_PRICE = 199        # per-seat monthly price in rupees, per person (CEO included)
+FLOW_PER_SEAT_PRICE = 149        # per-user monthly price in rupees, per person (CEO included)
 FLOW_PLAN_DAYS = 30              # a confirmed Flow plan runs for 30 days
 FLOW_CHECKOUT_TTL = 2 * 60 * 60  # how long a PayU checkout stays usable (a paid one is always honoured)
+FLOW_CONTACT_EMAIL = "taskofeedback@gmail.com"
+FLOW_CONTACT_MESSAGE = (
+    "Flow for workspaces with more than 100 people is set up with our team. "
+    f"Please contact us at {FLOW_CONTACT_EMAIL} and we will help you."
+)
 
 # "payu" is the only real provider. Set FLOW_PAYMENT_PROVIDER=none to switch Flow
 # purchases off completely (the app still runs; upgrades return a clear 503).
@@ -356,7 +369,9 @@ def init_db():
                 stance TEXT DEFAULT '',
                 permissions TEXT DEFAULT '[]',
                 company_id TEXT NOT NULL,
-                company_name TEXT NOT NULL
+                company_name TEXT NOT NULL,
+                last_seen_at INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -508,15 +523,48 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_teams_company ON teams (company_id, id);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_teams_company_name ON teams (company_id, name COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_team_members_company ON team_members (company_id, team_id);
+            CREATE TABLE IF NOT EXISTS system_notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                severity TEXT NOT NULL DEFAULT 'info',
+                audience TEXT NOT NULL DEFAULT 'all',
+                link_url TEXT NOT NULL DEFAULT '',
+                link_label TEXT NOT NULL DEFAULT '',
+                reach INTEGER NOT NULL DEFAULT 0,
+                created_by TEXT NOT NULL DEFAULT 'admin',
+                created_at INTEGER NOT NULL,
+                recalled_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_system_notifications_created
+                ON system_notifications (created_at DESC, id DESC);
+            CREATE TABLE IF NOT EXISTS notification_reads (
+                user_email TEXT NOT NULL,
+                notification_id INTEGER NOT NULL,
+                read_at INTEGER NOT NULL,
+                PRIMARY KEY (user_email, notification_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_notification_reads_user
+                ON notification_reads (user_email, notification_id);
         """)
         # Upgrade older databases: add missing columns (safe to run many times).
-        for column, ddl in (("phone", "phone TEXT DEFAULT ''"), ("phone_verified", "phone_verified INTEGER DEFAULT 0"), ("token_version", "token_version INTEGER DEFAULT 0")):
+        for column, ddl in (
+            ("phone", "phone TEXT DEFAULT ''"),
+            ("phone_verified", "phone_verified INTEGER DEFAULT 0"),
+            ("token_version", "token_version INTEGER DEFAULT 0"),
+            ("last_seen_at", "last_seen_at INTEGER NOT NULL DEFAULT 0"),
+            ("created_at", "created_at INTEGER NOT NULL DEFAULT 0"),
+        ):
             existing_cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
             if column not in existing_cols:
                 try:
                     conn.execute(f"ALTER TABLE users ADD COLUMN {ddl}")
                 except sqlite3.OperationalError:
                     pass  # another worker added it a split-second earlier
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_users_last_seen ON users (last_seen_at)")
+        except sqlite3.OperationalError:
+            pass
         for column, ddl in (
             ("description", "description TEXT DEFAULT ''"),
             ("proof_path", "proof_path TEXT DEFAULT ''"),
@@ -577,6 +625,21 @@ def init_db():
             "    WHEN '100-200' THEN 200 WHEN '200+' THEN 1000000 ELSE 0 END"
             ") WHERE seat_limit <= 0",
             (DEFAULT_SEAT_LIMIT,)
+        )
+        # Map the previous five headcount bands onto the new three-tier model.
+        conn.execute(
+            "UPDATE workspace_plans SET headcount_tier = CASE headcount_tier "
+            "  WHEN '2-10' THEN '1-50' WHEN '10-50' THEN '1-50' "
+            "  WHEN '50-100' THEN '51-100' "
+            "  WHEN '100-200' THEN '100+' WHEN '200+' THEN '100+' "
+            "  ELSE headcount_tier END "
+            "WHERE headcount_tier IN ('2-10', '10-50', '50-100', '100-200', '200+')"
+        )
+        # A legacy "company" plan that only covered <=50 people now belongs to the
+        # per-user tier (the company tier starts at 51 people).
+        conn.execute(
+            "UPDATE workspace_plans SET billing_mode = 'individual' "
+            "WHERE billing_mode = 'company' AND seat_limit BETWEEN 1 AND 50"
         )
         conn.execute("DELETE FROM sms_log WHERE ts < ?", (int(time.time()) - 7 * 86400,))
         conn.execute("DELETE FROM email_log WHERE ts < ?", (int(time.time()) - 2 * 86400,))
@@ -735,19 +798,31 @@ def workspace_seat_limit(conn, company_id):
     return max(1, int(plan.get("seat_limit") or 0) or DEFAULT_SEAT_LIMIT)
 
 
+def normalize_tier_label(tier):
+    """Map the old five headcount bands onto the new three-tier model."""
+    value = str(tier or "").strip()
+    if value in ("1-50", "2-10", "10-50"):
+        return "1-50"
+    if value in ("51-100", "50-100"):
+        return "51-100"
+    if value in ("100+", "100-200", "200+"):
+        return "100+"
+    return value
+
+
 def required_company_tier(seat_limit):
-    """The cheapest headcount band whose ceiling can hold this many people."""
+    """The cheapest tier that can cover this many people (or 100+ for contact sales)."""
     seat_limit = max(1, int(seat_limit or 0))
     for tier in FLOW_HEADCOUNT_TIERS:
         cap = FLOW_TIER_MAX_SEATS.get(tier)
-        if cap is None or seat_limit <= cap:
+        if cap is not None and seat_limit <= cap:
             return tier
-    return FLOW_HEADCOUNT_TIERS[-1]
+    return "100+"
 
 
 def tier_can_hold(tier, seat_limit):
-    cap = FLOW_TIER_MAX_SEATS.get(tier)
-    return cap is None or max(0, int(seat_limit or 0)) <= cap
+    cap = FLOW_TIER_MAX_SEATS.get(normalize_tier_label(tier))
+    return cap is not None and max(0, int(seat_limit or 0)) <= cap
 
 
 # ---------------------------------------------------------------------------
@@ -763,6 +838,10 @@ class FlowPaymentUnavailable(Exception):
     """Raised when a checkout cannot be created because PayU is not configured."""
 
 
+class FlowContactSales(Exception):
+    """Raised when a workspace is too large for self-serve Flow checkout."""
+
+
 def normalize_billing_mode(value):
     """Accept both the historical "individual" and the API alias "per_seat"."""
     mode = str(value or "").strip().lower()
@@ -774,14 +853,14 @@ def normalize_billing_mode(value):
 
 
 def paise_to_payu_amount(amount_paise):
-    """19900 -> '199.00'. The exact same string must go into the form and the hash."""
+    """14900 -> '149.00'. The exact same string must go into the form and the hash."""
     paise = int(amount_paise)
     rupees, remainder = divmod(paise, 100)
     return f"{rupees}.{remainder:02d}"
 
 
 def payu_amount_to_paise(value):
-    """Parse PayU's rupee string ('499.00') into paise, or None if it is malformed."""
+    """Parse PayU's rupee string ('7999.00') into paise, or None if it is malformed."""
     text = str(value if value is not None else "").strip()
     match = re.fullmatch(r"(\d{1,9})(?:\.(\d{1,2}))?", text)
     if not match:
@@ -797,7 +876,10 @@ def _sha512_hex(text):
 
 def _hashes_equal(first, second):
     """Constant-time comparison of two hex digests."""
-    return hmac.compare_digest(str(first or "").lower(), str(second or "").lower())
+    try:
+        return hmac.compare_digest(str(first or "").lower(), str(second or "").lower())
+    except TypeError:  # non-ASCII input cannot be a valid hex digest
+        return False
 
 
 def payu_request_hash(params, salt):
@@ -875,7 +957,7 @@ def _payu_response_hash_variants(data, salt):
 
 
 def _payu_productinfo(billing_mode, headcount_tier):
-    label = "per-seat" if billing_mode == "individual" else f"company {headcount_tier}".strip()
+    label = "1-50 users" if billing_mode == "individual" else "51-100 company"
     return clean_text(f"Tasko Flow - {label} - 30 days", 100)
 
 
@@ -939,13 +1021,14 @@ def flow_plan_status(conn, company_id):
             days_left = max(0, (int(expires_at) - now_ts + 86399) // 86400)
     seat_limit = max(1, int(plan.get("seat_limit") or 0) or DEFAULT_SEAT_LIMIT)
     seats_used = workspace_seat_usage(conn, company_id)
+    stored_headcount_tier = normalize_tier_label(plan.get("headcount_tier") or "")
     return {
         "tier": "flow" if active else "free",
         "stored_tier": stored_tier,
         "active": active,
         "expired": expired,
         "billing_mode": plan.get("billing_mode") or "",
-        "headcount_tier": plan.get("headcount_tier") or "",
+        "headcount_tier": stored_headcount_tier,
         "seats": int(plan.get("seats") or 0),
         "member_count": count_billable_seats(conn, company_id),
         "seat_limit": seat_limit,
@@ -953,6 +1036,10 @@ def flow_plan_status(conn, company_id):
         "seats_remaining": max(0, seat_limit - seats_used),
         "is_full": seats_used >= seat_limit,
         "required_tier": required_company_tier(seat_limit),
+        "requires_contact": seats_used > FLOW_SELF_SERVE_MAX_SEATS,
+        "max_self_serve_seats": FLOW_SELF_SERVE_MAX_SEATS,
+        "contact_email": FLOW_CONTACT_EMAIL,
+        "contact_message": FLOW_CONTACT_MESSAGE,
         "plan_expires_at": int(expires_at) if expires_at else None,
         "plan_expires_at_display": expires_display,
         "days_left": days_left,
@@ -967,41 +1054,65 @@ def flow_plan_status(conn, company_id):
 
 
 def flow_checkout_amount(conn, company_id, billing_mode, headcount_tier, requested_limit=None):
-    """Return (amount_paise, seats, seat_limit) for a checkout, or raise ValueError.
+    """Return (amount_paise, seats, seat_limit) for a checkout, or raise.
 
-    The chosen headcount band is also the workspace's people limit, so a
-    workspace with more people than the band can hold is refused instead of
-    being allowed to underpay. ``requested_limit`` lets Settings ask for a
-    bigger limit in the same checkout.
+    New tiers:
+      * 1-50 people  -> Rs 149 x number of people (CEO included)
+      * 51-100 people -> flat Rs 7,999 for the company
+      * 100+ people  -> no self-serve checkout (contact sales)
+
+    The amount is always derived from the workspace's real seat usage and the
+    requested target; a client-supplied price is never used.
     """
-    seat_limit = max(1, int(requested_limit or 0) or workspace_seat_limit(conn, company_id))
-    if seat_limit > FLOW_MAX_COMPANY_SIZE:
-        raise ValueError(f"The people limit cannot be more than {FLOW_MAX_COMPANY_SIZE}.")
-    billing_mode = normalize_billing_mode(billing_mode) or billing_mode
-    # A workspace must never buy a band that cannot hold the people already inside.
+    billing_mode = normalize_billing_mode(billing_mode)
+    if billing_mode is None:
+        raise ValueError("Please choose a Flow plan.")
     used = workspace_seat_usage(conn, company_id)
-    if seat_limit < used:
+    if used > FLOW_SELF_SERVE_MAX_SEATS:
+        raise FlowContactSales(FLOW_CONTACT_MESSAGE)
+
+    requested = int(requested_limit) if requested_limit else None
+    if requested is not None and requested > FLOW_SELF_SERVE_MAX_SEATS:
+        raise FlowContactSales(FLOW_CONTACT_MESSAGE)
+    if requested is not None and requested < used:
         raise ValueError(
-            f"This workspace already has {used} people, so the people limit cannot be {seat_limit}."
+            f"This workspace already has {used} people, so the people limit cannot be {requested}."
         )
+
+    current_limit = workspace_seat_limit(conn, company_id)
+    target = requested if requested is not None else current_limit
+    if target > FLOW_SELF_SERVE_MAX_SEATS:
+        # A legacy oversized limit should not force contact sales when the
+        # workspace actually has fewer people; fall back to the real headcount.
+        target = max(used, 1)
+    if target < used:
+        target = used
+
+    tier = normalize_tier_label(headcount_tier)
     if billing_mode == "individual":
-        # Per-person billing pays for the seats it unlocks. Renewing after the
-        # workspace grew asks for the bigger seat count in Settings.
-        if requested_limit:
-            seats = max(1, int(requested_limit), workspace_seat_usage(conn, company_id))
-        else:
-            seats = max(count_billable_seats(conn, company_id), workspace_seat_usage(conn, company_id))
-        return seats * FLOW_PER_SEAT_PRICE * 100, seats, seats
-    if billing_mode == "company":
-        if headcount_tier not in FLOW_COMPANY_PRICES:
-            raise ValueError("Please choose a company headcount tier.")
-        if not tier_can_hold(headcount_tier, seat_limit):
-            needed = required_company_tier(seat_limit)
+        if used > 50:
             raise ValueError(
-                f"Your workspace has a {seat_limit}-person limit, which needs the "
-                f"{needed} plan (or larger). You can lower the people limit in Settings first."
+                "The per-user plan covers up to 50 people. This workspace needs the "
+                "51-100 company plan or a custom plan."
             )
-        return FLOW_COMPANY_PRICES[headcount_tier] * 100, count_billable_seats(conn, company_id), seat_limit
+        if requested is not None and requested > 50:
+            raise ValueError(
+                "The per-user plan covers up to 50 people. Choose the 51-100 company plan instead."
+            )
+        if tier in ("51-100", "100+"):
+            raise ValueError("The per-user plan is only for workspaces with up to 50 people.")
+        seats = max(1, used, requested or 0)
+        if seats > 50:
+            raise ValueError("The per-user plan covers up to 50 people.")
+        return seats * FLOW_PER_SEAT_PRICE * 100, seats, seats
+
+    if billing_mode == "company":
+        # A company plan always covers 51-100 people; selecting it from a smaller
+        # workspace upgrades capacity to 51. The target (not a client label) decides
+        # whether the workspace is too large for self-serve.
+        company_limit = min(max(target, 51), FLOW_SELF_SERVE_MAX_SEATS)
+        return FLOW_COMPANY_PRICES["51-100"] * 100, count_billable_seats(conn, company_id), company_limit
+
     raise ValueError("Please choose how you want to pay for Flow.")
 
 
@@ -1015,6 +1126,7 @@ def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, pr
     company_id = str(company_id)
     plan = ensure_workspace_plan(conn, company_id)
     now_ts = int(time.time())
+    headcount_tier = normalize_tier_label(headcount_tier)
     current_expiry = int(plan.get("plan_expires_at") or 0)
     # Renewing early adds 30 days to the end of the current plan instead of shortening it.
     if plan.get("plan_tier") == "flow" and current_expiry > now_ts:
@@ -1081,6 +1193,8 @@ def create_flow_checkout(conn, user, billing_mode, headcount_tier, requested_lim
     amount_paise, seats, seat_limit = flow_checkout_amount(
         conn, company_id, billing_mode, headcount_tier, requested_limit
     )
+    # The tier is derived from the billing mode; a client label is never trusted.
+    headcount_tier = "1-50" if billing_mode == "individual" else "51-100"
     if amount_paise <= 0:  # cannot happen with the tariff above; refuses free activation
         raise ValueError("Could not calculate a valid Flow amount. Please contact support.")
 
@@ -1248,6 +1362,11 @@ def require_auth(f):
             if not row:
                 return jsonify({"error": "User account no longer exists."}), 401
             user = serialize_user(row)
+            # Lightweight activity tracking: at most one write per user per minute.
+            now_ts = int(time.time())
+            last_seen = int(row["last_seen_at"] or 0) if "last_seen_at" in row.keys() else 0
+            if now_ts - last_seen >= 60:
+                conn.execute("UPDATE users SET last_seen_at = ? WHERE email = ?", (now_ts, email))
 
         # A password reset bumps token_version, which instantly logs out every older session.
         if int(payload.get("tv") or 0) != user["token_version"]:
@@ -1260,6 +1379,187 @@ def require_auth(f):
         request.current_user = user
         return f(*args, **kwargs)
     return decorated
+
+
+# ---------------------------------------------------------------------------
+# PC-locked admin console (signed device cookie + ADMIN_DEVICE_SECRET)
+# ---------------------------------------------------------------------------
+def admin_device_cookie_valid():
+    """True only when this browser holds a valid signed admin-device cookie."""
+    if not ADMIN_DEVICE_SECRET:
+        return False
+    value = request.cookies.get(ADMIN_COOKIE_NAME, "")
+    if not value:
+        return False
+    try:
+        payload = _admin_device_serializer.loads(value, max_age=ADMIN_COOKIE_MAX_AGE)
+    except (BadSignature, SignatureExpired):
+        return False
+    except Exception:
+        return False
+    if not isinstance(payload, dict) or payload.get("scope") != "admin":
+        return False
+    # Rotating ADMIN_DEVICE_SECRET invalidates every previously authorized PC.
+    expected_fp = hashlib.sha256(ADMIN_DEVICE_SECRET.encode("utf-8")).hexdigest()[:16]
+    try:
+        return hmac.compare_digest(str(payload.get("fp") or ""), expected_fp)
+    except TypeError:
+        return False
+
+
+def require_admin_device(view):
+    """Hide the whole admin area behind the signed PC cookie.
+
+    Unauthorized callers get 404 (never 403), so the routes look nonexistent to
+    normal users, bots and crawlers.
+    """
+    @wraps(view)
+    def decorated(*args, **kwargs):
+        if not admin_device_cookie_valid():
+            abort(404)
+        return view(*args, **kwargs)
+    return decorated
+
+
+def _admin_metrics(conn):
+    """Build the analytics payload from SQLite."""
+    now_ts = int(time.time())
+    online_cutoff = now_ts - 300
+
+    total_users = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"] or 0
+    online_users = conn.execute(
+        "SELECT COUNT(*) AS c FROM users WHERE last_seen_at >= ?", (online_cutoff,)
+    ).fetchone()["c"] or 0
+
+    role_rows = conn.execute(
+        "SELECT role, COUNT(*) AS c, SUM(CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) AS online "
+        "FROM users GROUP BY role",
+        (online_cutoff,)
+    ).fetchall()
+    roles = {"ceo": {"total": 0, "online": 0}, "employee": {"total": 0, "online": 0}}
+    for row in role_rows:
+        key = "ceo" if str(row["role"]).lower() == "ceo" else "employee"
+        roles[key]["total"] += int(row["c"] or 0)
+        roles[key]["online"] += int(row["online"] or 0)
+
+    def pct(part, whole):
+        return round(part * 100.0 / whole, 1) if whole else 0.0
+
+    paid = conn.execute(
+        "SELECT COUNT(*) AS c, COALESCE(SUM(amount_paise), 0) AS paise "
+        "FROM checkout_sessions WHERE status = 'paid' AND provider = 'payu'"
+    ).fetchone()
+    paid_count = int(paid["c"] or 0)
+    revenue_paise = int(paid["paise"] or 0)
+    active_flow = conn.execute(
+        "SELECT COUNT(*) AS c FROM workspace_plans WHERE plan_tier = 'flow' AND plan_expires_at > ?",
+        (now_ts,)
+    ).fetchone()["c"] or 0
+
+    signups = [dict(row) for row in conn.execute(
+        "SELECT u.company_id, "
+        "       COALESCE(MAX(CASE WHEN u.role = 'CEO' THEN u.company_name END), MAX(u.company_name)) AS company_name, "
+        "       MIN(CASE WHEN u.created_at > 0 THEN u.created_at ELSE wp.updated_at END) AS created_at, "
+        "       COUNT(*) AS people, "
+        "       MAX(CASE WHEN u.role = 'CEO' THEN u.name END) AS ceo_name "
+        "FROM users u LEFT JOIN workspace_plans wp ON wp.company_id = u.company_id "
+        "GROUP BY u.company_id ORDER BY created_at DESC LIMIT 8"
+    ).fetchall()]
+
+    payments = [dict(row) for row in conn.execute(
+        "SELECT cs.id, cs.company_id, cs.email, cs.billing_mode, cs.headcount_tier, cs.amount_paise, "
+        "       cs.status, cs.payu_status, cs.created_at, cs.paid_at, "
+        "       (SELECT company_name FROM users u WHERE u.company_id = cs.company_id LIMIT 1) AS company_name "
+        "FROM checkout_sessions cs ORDER BY cs.created_at DESC, cs.rowid DESC LIMIT 10"
+    ).fetchall()]
+
+    return {
+        "generated_at": now_ts,
+        "users": {
+            "online": int(online_users),
+            "total": int(total_users),
+            "online_percent": pct(online_users, total_users),
+        },
+        "roles": {
+            "ceo": {
+                "online": roles["ceo"]["online"],
+                "total": roles["ceo"]["total"],
+                "online_percent": pct(roles["ceo"]["online"], online_users),
+                "total_percent": pct(roles["ceo"]["total"], total_users),
+            },
+            "employee": {
+                "online": roles["employee"]["online"],
+                "total": roles["employee"]["total"],
+                "online_percent": pct(roles["employee"]["online"], online_users),
+                "total_percent": pct(roles["employee"]["total"], total_users),
+            },
+        },
+        "monetization": {
+            "has_paid_plan": paid_count > 0,
+            "paid_transactions": paid_count,
+            "active_flow_workspaces": int(active_flow),
+            "revenue_inr": round(revenue_paise / 100.0, 2),
+            "revenue_paise": revenue_paise,
+        },
+        "recent_signups": signups,
+        "recent_payments": payments,
+    }
+
+
+def _notification_audience(role):
+    return "ceo" if str(role or "").lower() == "ceo" else "employee"
+
+
+def _notification_row(row, read=False):
+    return {
+        "id": int(row["id"]),
+        "title": row["title"],
+        "body": row["body"],
+        "severity": row["severity"],
+        "audience": row["audience"],
+        "link_url": row["link_url"] or "",
+        "link_label": row["link_label"] or "",
+        "created_at": int(row["created_at"]),
+        "is_read": bool(read),
+    }
+
+
+def _visible_notifications(conn, user, after_id=0, limit=50):
+    """Global broadcasts visible to this user (all + their role), newest first."""
+    audience = _notification_audience(user["role"])
+    return conn.execute(
+        "SELECT n.*, CASE WHEN r.notification_id IS NULL THEN 0 ELSE 1 END AS is_read "
+        "FROM system_notifications n "
+        "LEFT JOIN notification_reads r "
+        "  ON r.notification_id = n.id AND r.user_email = ? "
+        "WHERE n.recalled_at IS NULL AND n.audience IN ('all', ?) AND n.id > ? "
+        "ORDER BY n.id DESC LIMIT ?",
+        (user["email"], audience, int(after_id or 0), max(1, min(int(limit or 50), 100)))
+    ).fetchall()
+
+
+def _unread_notification_count(conn, user):
+    audience = _notification_audience(user["role"])
+    row = conn.execute(
+        "SELECT COUNT(*) AS c FROM system_notifications n "
+        "WHERE n.recalled_at IS NULL AND n.audience IN ('all', ?) "
+        "  AND NOT EXISTS (SELECT 1 FROM notification_reads r "
+        "                  WHERE r.notification_id = n.id AND r.user_email = ?)",
+        (audience, user["email"])
+    ).fetchone()
+    return int(row["c"] or 0)
+
+
+def safe_notification_link(value):
+    """Only allow same-site paths, http(s) links and mailto. Reject javascript: etc."""
+    url = clean_text(value, 500)
+    if not url:
+        return ""
+    if url.startswith("//") or url.startswith("\\"):
+        raise ValueError("Link must be a site path or an http(s)/mailto URL.")
+    if url.startswith("/") or url.startswith("https://") or url.startswith("http://") or url.startswith("mailto:"):
+        return url
+    raise ValueError("Link must start with /, http://, https:// or mailto:.")
 
 
 def require_permission(perm):
@@ -1337,8 +1637,8 @@ def add_security_headers(response):
     # Only send HSTS when the request really arrived over HTTPS (proxy sets X-Forwarded-Proto).
     if request.is_secure:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-    # Never cache the app shell (stale JS after a deploy) or API responses.
-    if request.path == "/app" or request.path.startswith("/api/"):
+    # Never cache the app shell (stale JS after a deploy), admin pages or API responses.
+    if request.path == "/app" or request.path.startswith(("/api/", "/admin")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -1396,6 +1696,9 @@ def not_found(_err):
 
 @app.errorhandler(405)
 def method_not_allowed(_err):
+    # Keep the PC-locked admin area invisible even when an attacker probes methods.
+    if request.path.startswith("/admin"):
+        return "Not found.", 404
     if request.path.startswith("/api/"):
         return jsonify({"error": "Method not allowed."}), 405
     return "Method not allowed.", 405
@@ -1942,6 +2245,54 @@ HTML_TEMPLATE = r"""
         @media (prefers-reduced-motion: reduce) {
             *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
         }
+
+        /* --- Notification Center --- */
+        .notif-bell { margin-left:auto; position:relative; width:34px; height:34px; padding:0;
+            display:flex; align-items:center; justify-content:center; border-radius:10px;
+            background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color);
+            box-shadow:none; transition:transform .2s var(--ease-out-expo), border-color .2s; }
+        .notif-bell:hover { transform:translateY(-1px); border-color:var(--accent); }
+        .notif-bell svg { display:block; }
+        .notif-badge { position:absolute; top:-6px; right:-6px; min-width:18px; height:18px;
+            padding:0 5px; border-radius:999px; background:var(--accent); color:#fff;
+            font-size:0.62rem; font-weight:700; display:flex; align-items:center; justify-content:center;
+            box-shadow:0 0 0 2px var(--bg-color); }
+        .notif-overlay { position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:1200;
+            opacity:0; pointer-events:none; transition:opacity .22s ease; }
+        .notif-overlay.active { opacity:1; pointer-events:auto; }
+        .notif-drawer { position:fixed; top:0; right:0; height:100vh; width:min(430px,100%);
+            background:var(--card-bg); border-left:1px solid var(--border-color); z-index:1201;
+            display:flex; flex-direction:column; transform:translateX(102%);
+            transition:transform .3s var(--ease-out-expo); box-shadow:-24px 0 60px rgba(0,0,0,.45); }
+        .notif-drawer.active { transform:translateX(0); }
+        .notif-head { display:flex; align-items:center; justify-content:space-between; gap:12px;
+            padding:18px 18px 14px; border-bottom:1px solid var(--border-color); }
+        .notif-head h3 { margin:0; font-size:1rem; }
+        .notif-head-actions { display:flex; align-items:center; gap:8px; }
+        .notif-link-btn { background:none; border:none; color:var(--accent); font-size:0.78rem;
+            padding:4px 6px; width:auto; box-shadow:none; cursor:pointer; }
+        .notif-close { width:32px; height:32px; padding:0; display:flex; align-items:center;
+            justify-content:center; border-radius:9px; background:var(--input-bg);
+            border:1px solid var(--border-color); color:var(--text-color); box-shadow:none; }
+        .notif-list { flex:1; overflow-y:auto; padding:14px 16px 24px; }
+        .notif-item { border:1px solid var(--border-color); border-radius:12px; padding:13px 14px;
+            margin-bottom:10px; background:var(--input-bg); }
+        .notif-item.unread { border-left:3px solid var(--accent); }
+        .notif-sev { font-size:0.64rem; font-weight:700; letter-spacing:.07em; text-transform:uppercase; }
+        .notif-sev.info { color:#93c5fd; }
+        .notif-sev.update { color:#a78bfa; }
+        .notif-sev.warning { color:#fbbf24; }
+        .notif-title { font-weight:650; font-size:0.9rem; margin:5px 0 4px; color:var(--text-color); }
+        .notif-body { font-size:0.82rem; color:var(--subtext); white-space:pre-wrap; }
+        .notif-meta { display:flex; align-items:center; justify-content:space-between; gap:10px;
+            margin-top:9px; font-size:0.72rem; color:var(--subtext); }
+        .notif-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+        .notif-actions a, .notif-actions button { font-size:0.74rem; }
+        .notif-empty { color:var(--subtext); font-size:0.88rem; text-align:center; padding:44px 16px; }
+        .contact-cta { display:block; text-align:center; padding:14px 18px; border-radius:12px;
+            background:var(--accent); color:#fff; font-weight:650; font-size:0.9em; margin-top:14px;
+            text-decoration:none; transition:background .2s; }
+        .contact-cta:hover { background:#727ffd; text-decoration:none; }
     </style>
 </head>
 <body>
@@ -2162,6 +2513,13 @@ HTML_TEMPLATE = r"""
             <div class="sidebar-brand">
                 <div style="width:8px; height:8px; background:var(--accent); border-radius:50%; box-shadow: 0 0 12px var(--accent); animation: pulseGlow 2s infinite;"></div>
                 <span id="brandCompanyName">Tasko Workspace</span>
+                <button type="button" id="notifBell" class="notif-bell" onclick="openNotifications()" aria-label="Notifications" title="Notifications">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                        <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                    </svg>
+                    <span id="notifBadge" class="notif-badge hidden">0</span>
+                </button>
             </div>
             
             <div class="sidebar-menu">
@@ -2414,22 +2772,19 @@ HTML_TEMPLATE = r"""
                 <div id="flowUpgradeCard" class="card hidden">
                     <h3>Upgrade this workspace</h3>
                     <p style="font-size:0.9em; color:var(--subtext); margin-bottom:0;">
-                        Choose how many people you are paying for. Prices are monthly, in Indian rupees.
+                        Choose the plan that fits your team. Prices are monthly, in Indian rupees.
                     </p>
-                    <div class="flow-mode-toggle">
-                        <button type="button" id="flowModeIndividual" class="flow-mode-btn" onclick="selectFlowMode('individual')">
-                            <b>Per person</b>
-                            <small>&#8377;199 / person / month (CEO included)</small>
-                        </button>
-                        <button type="button" id="flowModeCompany" class="flow-mode-btn" onclick="selectFlowMode('company')">
-                            <b>Whole company</b>
-                            <small>One flat monthly price by headcount</small>
-                        </button>
-                    </div>
-                    <label style="font-size:0.85em; color:var(--subtext);">How many people work in this company?</label>
+                    <label style="font-size:0.85em; color:var(--subtext); margin-top:18px; display:block;">Choose a Flow plan</label>
                     <div id="flowHeadcountGrid" class="flow-headcount-grid"></div>
+                    <div id="flowSeatWrap" style="margin-top:14px;">
+                        <label style="font-size:0.85em; color:var(--subtext);">How many people should Flow cover?</label>
+                        <input type="number" id="flowSeatCount" min="1" max="100" step="1"
+                               oninput="onFlowSeatInput(false)" onchange="onFlowSeatInput(true)" style="max-width:220px;">
+                        <div class="flow-note" id="flowSeatHint" style="margin-top:10px;"></div>
+                    </div>
                     <div id="flowSummary" class="flow-summary"></div>
                     <button type="button" id="flowCheckoutBtn" onclick="startFlowCheckout()">Upgrade to Flow</button>
+                    <div class="flow-note hidden" id="flowContactBox"></div>
                     <div class="flow-note" id="flowPaymentEnvNote">
                         Secure checkout by PayU. You will be redirected to PayU's payment page.
                     </div>
@@ -2497,7 +2852,7 @@ HTML_TEMPLATE = r"""
                         <label style="font-size:0.85em; color:var(--subtext);">People limit</label>
                         <p style="font-size:0.82em; color:var(--subtext); margin:6px 0 10px; line-height:1.6;">
                             How many people this workspace can hold. New employees are refused when it is full.
-                            Increasing it beyond your paid Flow band asks you to upgrade.
+                            Increasing it beyond your paid Flow plan asks you to upgrade.
                         </p>
                         <div style="display:flex; gap:12px;">
                             <input type="number" id="settingsCompanySize" min="1" max="100000" step="1">
@@ -2559,6 +2914,20 @@ HTML_TEMPLATE = r"""
         </div>
     </div>
 
+    <div id="notifOverlay" class="notif-overlay" onclick="closeNotifications()"></div>
+    <aside id="notifDrawer" class="notif-drawer" aria-label="Notification Center" aria-hidden="true">
+        <div class="notif-head">
+            <h3>Notifications</h3>
+            <div class="notif-head-actions">
+                <button type="button" class="notif-link-btn" onclick="markAllNotificationsRead()">Mark all read</button>
+                <button type="button" class="notif-close" onclick="closeNotifications()" aria-label="Close notifications">&#10005;</button>
+            </div>
+        </div>
+        <div id="notifList" class="notif-list">
+            <div class="notif-empty">Loading notifications...</div>
+        </div>
+    </aside>
+
     <script>
         function safeParseJSON(value, fallback) {
             try {
@@ -2588,7 +2957,7 @@ HTML_TEMPLATE = r"""
         let currentFlow = null;
         let myFlowRequest = null;
         let flowBillingMode = "individual";
-        let flowHeadcountTier = "2-10";
+        let flowHeadcountTier = "1-50";
         let pendingFlowCheckout = null;
         let flowRequestedCompanySize = null;
         let cachedTeams = [];
@@ -2666,6 +3035,144 @@ HTML_TEMPLATE = r"""
             }
             return res;
         }
+
+        // ------------------------------------------------------------------
+        // Notification Center
+        // ------------------------------------------------------------------
+        let notifPollInterval = null;
+        let notifItems = [];
+
+        function updateNotifBadge(count) {
+            const badge = document.getElementById("notifBadge");
+            if (!badge) return;
+            const value = Number(count) || 0;
+            if (value > 0) {
+                badge.textContent = value > 99 ? "99+" : String(value);
+                badge.classList.remove("hidden");
+            } else {
+                badge.textContent = "0";
+                badge.classList.add("hidden");
+            }
+        }
+
+        async function refreshNotificationCount() {
+            if (!authToken || !currentUser) return;
+            try {
+                const res = await apiFetch("/api/notifications/count");
+                if (!res.ok) return;
+                const data = await res.json();
+                updateNotifBadge(data.unread_count || 0);
+            } catch (err) { /* offline/PWA: retry on the next poll */ }
+        }
+
+        function renderNotificationList() {
+            const list = document.getElementById("notifList");
+            if (!list) return;
+            if (!notifItems.length) {
+                list.innerHTML = '<div class="notif-empty">No notifications yet.</div>';
+                return;
+            }
+            list.innerHTML = notifItems.map(n => {
+                const unread = !n.is_read;
+                const severity = ["info", "update", "warning"].includes(n.severity) ? n.severity : "info";
+                const when = n.created_at ? new Date(n.created_at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+                const link = n.link_url
+                    ? `<a class="notif-link-btn" href="${escapeHtml(n.link_url)}"${n.link_url.startsWith("http") ? ' target="_blank" rel="noopener"' : ""}>${escapeHtml(n.link_label || "Open")}</a>`
+                    : "";
+                const mark = unread
+                    ? `<button type="button" class="notif-link-btn" onclick="markNotificationRead(${n.id})">Mark read</button>`
+                    : '<span style="color:var(--subtext); font-size:0.72rem;">Read</span>';
+                return `<div class="notif-item ${unread ? "unread" : ""}">
+                    <div class="notif-sev ${severity}">${escapeHtml(severity)}</div>
+                    <div class="notif-title">${escapeHtml(n.title)}</div>
+                    <div class="notif-body">${escapeHtml(n.body)}</div>
+                    <div class="notif-meta"><span>${escapeHtml(when)}</span>
+                        <span class="notif-actions">${link}${mark}</span>
+                    </div>
+                </div>`;
+            }).join("");
+        }
+
+        async function loadNotifications() {
+            if (!authToken || !currentUser) return;
+            const list = document.getElementById("notifList");
+            if (list && !notifItems.length) {
+                list.innerHTML = '<div class="notif-empty">Loading notifications...</div>';
+            }
+            try {
+                const res = await apiFetch("/api/notifications");
+                if (!res.ok) return;
+                const data = await res.json();
+                notifItems = data.notifications || [];
+                updateNotifBadge(data.unread_count || 0);
+                renderNotificationList();
+            } catch (err) {
+                if (list) list.innerHTML = '<div class="notif-empty">Could not load notifications right now.</div>';
+            }
+        }
+
+        window.openNotifications = function() {
+            const drawer = document.getElementById("notifDrawer");
+            const overlay = document.getElementById("notifOverlay");
+            if (!drawer || !overlay) return;
+            drawer.classList.add("active");
+            overlay.classList.add("active");
+            drawer.setAttribute("aria-hidden", "false");
+            loadNotifications();
+        };
+
+        window.closeNotifications = function() {
+            const drawer = document.getElementById("notifDrawer");
+            const overlay = document.getElementById("notifOverlay");
+            if (!drawer || !overlay) return;
+            drawer.classList.remove("active");
+            overlay.classList.remove("active");
+            drawer.setAttribute("aria-hidden", "true");
+        };
+
+        window.markNotificationRead = async function(notificationId) {
+            try {
+                const res = await apiFetch("/api/notifications/read", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ notification_id: notificationId })
+                });
+                if (!res.ok) return;
+                const data = await res.json();
+                notifItems = notifItems.map(n => n.id === notificationId ? Object.assign({}, n, { is_read: true }) : n);
+                updateNotifBadge(data.unread_count || 0);
+                renderNotificationList();
+            } catch (err) { /* keep the drawer usable offline */ }
+        };
+
+        window.markAllNotificationsRead = async function() {
+            try {
+                const res = await apiFetch("/api/notifications/read-all", { method: "POST" });
+                if (!res.ok) return;
+                notifItems = notifItems.map(n => Object.assign({}, n, { is_read: true }));
+                updateNotifBadge(0);
+                renderNotificationList();
+            } catch (err) { /* offline */ }
+        };
+
+        function startNotificationPolling() {
+            if (notifPollInterval) clearInterval(notifPollInterval);
+            notifPollInterval = setInterval(refreshNotificationCount, 60000);
+        }
+
+        function stopNotificationPolling() {
+            if (notifPollInterval) {
+                clearInterval(notifPollInterval);
+                notifPollInterval = null;
+            }
+            notifItems = [];
+            updateNotifBadge(0);
+            closeNotifications();
+        }
+
+        document.addEventListener("keydown", function(event) {
+            if (event.key === "Escape") closeNotifications();
+        });
 
         // Never leave the loading overlay stuck because of a failed request.
         window.addEventListener("unhandledrejection", () => hideLoader());
@@ -3409,6 +3916,7 @@ HTML_TEMPLATE = r"""
                 clearInterval(chatPollInterval);
                 chatPollInterval = null;
             }
+            stopNotificationPolling();
             const passwordField = document.getElementById("loginPassword");
             if (passwordField) passwordField.value = "";
             const signupPasswordField = document.getElementById("suPassword");
@@ -3449,32 +3957,45 @@ HTML_TEMPLATE = r"""
         // ------------------------------------------------------------------
         function flowPricing() {
             const f = currentFlow || {};
-            const seatLimit = Math.max(1, Number(flowRequestedCompanySize || f.seat_limit || f.member_count || 1));
+            const usage = Math.max(1, Number(f.seats_used || f.member_count || 1));
             return {
-                perSeat: f.price_per_seat || 199,
-                company: f.company_prices || { "2-10": 499, "10-50": 699, "50-100": 899, "100-200": 1099, "200+": 1599 },
-                tiers: f.headcount_tiers || ["2-10", "10-50", "50-100", "100-200", "200+"],
-                caps: { "2-10": 10, "10-50": 50, "50-100": 100, "100-200": 200, "200+": null },
-                memberCount: Math.max(1, f.member_count || 1),
-                seatsUsed: Math.max(0, f.seats_used || 0),
-                seatLimit: seatLimit,
-                requiredTier: requiredTierFor(seatLimit, f.headcount_tiers || ["2-10", "10-50", "50-100", "100-200", "200+"])
+                perSeat: Number(f.price_per_seat || 149),
+                companyPrice: Number((f.company_prices || {})["51-100"] || 7999),
+                usage: usage,
+                memberCount: Math.max(1, Number(f.member_count || 1)),
+                seatsUsed: Math.max(0, Number(f.seats_used || 0)),
+                seatLimit: Math.max(1, Number(f.seat_limit || usage)),
+                requiresContact: !!f.requires_contact || usage > 100,
+                contactEmail: f.contact_email || "taskofeedback@gmail.com",
+                contactMessage: f.contact_message || "Flow for workspaces with more than 100 people is set up with our team."
             };
         }
 
-        function requiredTierFor(limit, tiers) {
-            const caps = { "2-10": 10, "10-50": 50, "50-100": 100, "100-200": 200, "200+": null };
-            for (const tier of tiers) {
-                const cap = caps[tier];
-                if (cap === null || Number(limit) <= cap) return tier;
+        function flowSeatRange(pricing) {
+            if (flowBillingMode === "company") {
+                return { min: Math.max(51, pricing.usage), max: 100 };
             }
-            return tiers[tiers.length - 1];
+            return { min: Math.max(1, pricing.usage), max: 50 };
         }
 
-        function tierHolds(tier, limit) {
-            const caps = { "2-10": 10, "10-50": 50, "50-100": 100, "100-200": 200, "200+": null };
-            const cap = caps[tier];
-            return cap === null || Number(limit) <= cap;
+        function flowDefaultSeats(pricing) {
+            const range = flowSeatRange(pricing);
+            const explicit = Number(flowRequestedCompanySize || 0);
+            const base = explicit || (flowBillingMode === "company"
+                ? Math.max(51, Number((currentFlow || {}).seat_limit || 0), pricing.usage)
+                : pricing.usage);
+            return Math.min(range.max, Math.max(range.min, base));
+        }
+
+        function flowSeats(pricing) {
+            if (flowBillingMode !== "company") {
+                const target = Number(flowRequestedCompanySize || 0) || pricing.usage;
+                return Math.min(50, Math.max(pricing.usage, target));
+            }
+            const input = document.getElementById("flowSeatCount");
+            const range = flowSeatRange(pricing);
+            const raw = Number(input && input.value) || flowDefaultSeats(pricing);
+            return Math.min(range.max, Math.max(range.min, raw));
         }
 
         function applyFlowUI() {
@@ -3507,9 +4028,9 @@ HTML_TEMPLATE = r"""
             if (line) {
                 if (active) {
                     const modeText = flow.billing_mode === "company"
-                        ? `whole company plan (${flow.headcount_tier})`
-                        : `per-seat plan (${flow.seats} seats)`;
-                    line.innerHTML = `Flow is active on the <b>${escapeHtml(modeText)}</b>` +
+                        ? "51-100 company plan (&#8377;7,999/month)"
+                        : `per-user plan (&#8377;149 x ${flow.seats} ${flow.seats === 1 ? "person" : "people"})`;
+                    line.innerHTML = `Flow is active on the <b>${modeText}</b>` +
                         (flow.plan_expires_at_display
                             ? ` - renews or expires on <b>${escapeHtml(flow.plan_expires_at_display)}</b>.`
                             : ".");
@@ -3517,6 +4038,9 @@ HTML_TEMPLATE = r"""
                     line.innerHTML = `Your Flow plan expired on <b>${escapeHtml(flow.plan_expires_at_display || "an earlier date")}</b>. Renew below to unlock the tools again.`;
                 } else {
                     line.innerHTML = "You are on the <b>Free</b> plan. Tasks, AI proofs and approvals work normally; the three Flow tools are locked.";
+                }
+                if (flow.requires_contact) {
+                    line.innerHTML += ` <span style="color:#fbbf24;">Your workspace has more than 100 people - contact us for a custom Flow plan.</span>`;
                 }
                 const seats = Number(flow.seat_limit || 0);
                 const used = Number(flow.seats_used || 0);
@@ -3563,36 +4087,102 @@ HTML_TEMPLATE = r"""
             renderFlowPricing();
         }
 
-        function renderFlowPricing() {
+        function renderFlowPricing(keepInput) {
             const grid = document.getElementById("flowHeadcountGrid");
             if (!grid) return;
             const flow = currentFlow || {};
             const pricing = flowPricing();
-            if (!pricing.tiers.includes(flowHeadcountTier)) flowHeadcountTier = pricing.requiredTier;
-            if (!tierHolds(flowHeadcountTier, pricing.seatLimit)) flowHeadcountTier = pricing.requiredTier;
+            const overLimit = pricing.requiresContact || pricing.usage > 100;
+            const showIndividual = !overLimit && pricing.usage <= 50;
+            const showCompany = !overLimit && pricing.usage <= 100 &&
+                (pricing.usage > 50 || pricing.seatLimit > 50 ||
+                 Number(flowRequestedCompanySize || 0) > 50);
 
-            grid.innerHTML = pricing.tiers.map(tier => {
-                const holds = flowBillingMode === "individual" || tierHolds(tier, pricing.seatLimit);
-                return `
-                <button type="button" class="flow-tier ${tier === flowHeadcountTier ? "selected" : ""} ${holds ? "" : "disabled"}"
-                    ${holds ? "" : "disabled title=\"Too small for your people limit\""} onclick="selectFlowTier('${tier}')">
-                    <b>${escapeHtml(tier)}</b>
-                    <small>${!holds ? "Too small" : (flowBillingMode === "company" ? "&#8377;" + pricing.company[tier] + "/mo" : "people")}</small>
-                </button>`;
-            }).join("");
+            if (overLimit) {
+                flowBillingMode = "contact";
+                flowHeadcountTier = "100+";
+            } else if (flowBillingMode === "contact") {
+                flowBillingMode = showIndividual ? "individual" : "company";
+            }
+            if (!showIndividual && flowBillingMode === "individual") {
+                flowBillingMode = "company";
+                flowHeadcountTier = "51-100";
+            }
+            if (flowBillingMode === "company" && !showCompany) {
+                flowBillingMode = "individual";
+                flowHeadcountTier = "1-50";
+            }
+            const contactSelected = overLimit;
 
-            const individualBtn = document.getElementById("flowModeIndividual");
-            const companyBtn = document.getElementById("flowModeCompany");
-            if (individualBtn) individualBtn.classList.toggle("selected", flowBillingMode === "individual");
-            if (companyBtn) companyBtn.classList.toggle("selected", flowBillingMode === "company");
+            const tiers = [];
+            if (showIndividual) {
+                tiers.push({
+                    mode: "individual", title: "1-50 people",
+                    price: `\u20b9${pricing.perSeat}/person/month`,
+                    sub: "Pay for the exact number of people (CEO included)",
+                    disabled: false
+                });
+            }
+            if (showCompany) {
+                tiers.push({
+                    mode: "company", title: "51-100 people",
+                    price: `\u20b9${pricing.companyPrice.toLocaleString("en-IN")}/company/month`,
+                    sub: "One flat monthly price for the whole company",
+                    disabled: false
+                });
+            }
+            grid.innerHTML = tiers.map(t => `
+                <button type="button" class="flow-tier ${t.mode === flowBillingMode ? "selected" : ""}"
+                    onclick="selectFlowPlan('${t.mode}')">
+                    <b>${t.title}</b>
+                    <small>${t.price}</small>
+                    <div style="font-size:0.72em; color:var(--subtext); margin-top:4px; line-height:1.35;">${t.sub}</div>
+                </button>`).join("");
 
-            const people = flowBillingMode === "individual"
-                ? Math.max(pricing.memberCount, pricing.seatsUsed, Number(flowRequestedCompanySize || 0))
-                : pricing.memberCount;
-            const amount = flowBillingMode === "company"
-                ? pricing.company[flowHeadcountTier]
-                : people * pricing.perSeat;
+            const seatWrap = document.getElementById("flowSeatWrap");
             const summary = document.getElementById("flowSummary");
+            const checkoutBtn = document.getElementById("flowCheckoutBtn");
+            const contactBox = document.getElementById("flowContactBox");
+            const envNote = document.getElementById("flowPaymentEnvNote");
+
+            if (contactSelected) {
+                grid.innerHTML = "";
+                if (seatWrap) seatWrap.classList.add("hidden");
+                if (summary) summary.classList.add("hidden");
+                if (checkoutBtn) checkoutBtn.classList.add("hidden");
+                if (envNote) envNote.classList.add("hidden");
+                if (contactBox) {
+                    contactBox.classList.remove("hidden");
+                    const email = escapeHtml(pricing.contactEmail);
+                    contactBox.innerHTML = `<a class="contact-cta" href="mailto:${email}">` +
+                        `Do you have over 100 employees in your workspace? Contact us at ${email}.</a>`;
+                }
+                return;
+            }
+
+            if (seatWrap) seatWrap.classList.toggle("hidden", flowBillingMode !== "company");
+            if (summary) summary.classList.remove("hidden");
+            if (checkoutBtn) checkoutBtn.classList.remove("hidden");
+            if (contactBox) contactBox.classList.add("hidden");
+            if (envNote) envNote.classList.remove("hidden");
+
+            const range = flowSeatRange(pricing);
+            const input = document.getElementById("flowSeatCount");
+            if (input) {
+                input.min = range.min;
+                input.max = range.max;
+                if (!keepInput) input.value = flowDefaultSeats(pricing);
+            }
+            const seats = flowSeats(pricing);
+            flowRequestedCompanySize = seats;
+            const hint = document.getElementById("flowSeatHint");
+            if (hint) {
+                hint.textContent = flowBillingMode === "company"
+                    ? `Your company plan covers 51-100 people. The workspace people limit will be set to ${seats}.`
+                    : "";
+            }
+
+            const amount = flowBillingMode === "company" ? pricing.companyPrice : seats * pricing.perSeat;
             if (summary) {
                 summary.innerHTML = `
                     <div>
@@ -3601,19 +4191,15 @@ HTML_TEMPLATE = r"""
                     </div>
                     <div style="font-size:0.85em; color:var(--subtext); max-width:340px;">
                         ${flowBillingMode === "company"
-                            ? `Whole company plan for the ${escapeHtml(flowHeadcountTier)} band. Your people limit stays at ${pricing.seatLimit}, so choose a band that can hold ${pricing.seatLimit} people.`
-                            : `&#8377;${pricing.perSeat} x ${people} ${people === 1 ? "person" : "people"} (CEO included).`}
-                        ${flowBillingMode === "company" && !tierHolds(flowHeadcountTier, pricing.seatLimit)
-                            ? `<br><b style="color:#fbbf24;">Your ${pricing.seatLimit}-person limit needs the ${escapeHtml(pricing.requiredTier)} plan.</b>` : ""}
+                            ? `Flat company price for 51-100 people. Your people limit will be <b>${seats}</b>.`
+                            : `&#8377;${pricing.perSeat} x ${seats} ${seats === 1 ? "person" : "people"} (CEO included).`}
                     </div>`;
             }
-            const checkoutBtn = document.getElementById("flowCheckoutBtn");
             if (checkoutBtn) {
                 checkoutBtn.textContent = isFlowActive() ? "Renew for another 30 days" : "Upgrade to Flow";
                 // Never invite a payment that the server will refuse (missing PayU config).
                 checkoutBtn.disabled = flow.payment_ready === false;
             }
-            const envNote = document.getElementById("flowPaymentEnvNote");
             if (envNote) {
                 if (flow.payment_ready === false) {
                     envNote.textContent = "Payments are not configured on this deployment yet. Please try again later.";
@@ -3625,14 +4211,48 @@ HTML_TEMPLATE = r"""
             }
         }
 
-        window.selectFlowMode = function(mode) {
-            flowBillingMode = mode === "company" ? "company" : "individual";
+        window.selectFlowPlan = function(mode) {
+            const pricing = flowPricing();
+            const overLimit = pricing.requiresContact || pricing.usage > 100;
+            const canCompany = !overLimit && pricing.usage <= 100 &&
+                (pricing.usage > 50 || pricing.seatLimit > 50 ||
+                 Number(flowRequestedCompanySize || 0) > 50);
+            if (mode === "contact") {
+                if (!overLimit) return;
+                flowBillingMode = "contact";
+                flowHeadcountTier = "100+";
+                renderFlowPricing();
+                return;
+            }
+            if (mode === "company") {
+                if (!canCompany) return;
+                flowBillingMode = "company";
+                flowHeadcountTier = "51-100";
+                flowRequestedCompanySize = Math.max(51, Number((currentFlow || {}).seat_limit || 0));
+            } else {
+                if (pricing.usage > 50) return;
+                flowBillingMode = "individual";
+                flowHeadcountTier = "1-50";
+                flowRequestedCompanySize = null;
+            }
             renderFlowPricing();
         };
 
+        window.onFlowSeatInput = function(clampInput) {
+            const pricing = flowPricing();
+            if (pricing.requiresContact || flowBillingMode !== "company") return;
+            const range = flowSeatRange(pricing);
+            const input = document.getElementById("flowSeatCount");
+            if (!input) return;
+            const value = Math.min(range.max, Math.max(range.min, Number(input.value) || range.min));
+            flowRequestedCompanySize = value;
+            if (clampInput) input.value = value;
+            renderFlowPricing(true);
+        };
+
+        window.selectFlowMode = window.selectFlowPlan;
         window.selectFlowTier = function(tier) {
-            flowHeadcountTier = tier;
-            renderFlowPricing();
+            window.selectFlowPlan(String(tier || "") === "51-100" ? "company" : "individual");
         };
 
         window.openFlowSection = function() {
@@ -3742,6 +4362,18 @@ HTML_TEMPLATE = r"""
                 flowDiagLine("stopped: current user is not the CEO");
                 return;
             }
+            const pricing = flowPricing();
+            if (pricing.requiresContact || flowBillingMode === "contact") {
+                flowBillingMode = "contact";
+                renderFlowPricing();
+                showToast(pricing.contactMessage || "Please contact us for Flow.", "info");
+                flowDiagLine("stopped: workspace needs a custom plan (contact sales)");
+                return;
+            }
+            const seats = flowSeats(pricing);
+            flowRequestedCompanySize = seats;
+            flowDiagLine("seats=" + seats + " amount=" +
+                (flowBillingMode === "company" ? pricing.companyPrice : seats * pricing.perSeat));
             const btn = document.getElementById("flowCheckoutBtn");
             if (btn) btn.disabled = true;
             showFlowPaymentNotice("");
@@ -3758,12 +4390,17 @@ HTML_TEMPLATE = r"""
                     body: JSON.stringify({
                         billing_mode: flowBillingMode,
                         headcount_tier: flowHeadcountTier,
-                        company_size: flowRequestedCompanySize || undefined
+                        company_size: seats
                     })
                 });
                 flowDiagLine("server replied HTTP " + res.status);
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) {
+                    if (data.code === "contact_sales") {
+                        flowBillingMode = "contact";
+                        flowHeadcountTier = "100+";
+                        renderFlowPricing();
+                    }
                     flowDiagLine("refused: " + (data.error || ("HTTP " + res.status)));
                     showToast(data.error || "Could not start the PayU checkout.", "error");
                     showFlowPaymentNotice(data.error || "Could not start the PayU checkout.", true);
@@ -4011,6 +4648,8 @@ HTML_TEMPLATE = r"""
             }
             restartAutoRefreshInterval();
             handleFlowReturn();
+            refreshNotificationCount();
+            startNotificationPolling();
         }
 
         let phoneBeingVerified = "";
@@ -4208,6 +4847,12 @@ HTML_TEMPLATE = r"""
                     applyFlowUI();
                     lastDataSignature = "";
                     showToast("People limit updated.");
+                } else if (result.code === "contact_sales") {
+                    flowBillingMode = "contact";
+                    flowHeadcountTier = "100+";
+                    applyFlowUI();
+                    openFlowSection();
+                    showToast(result.error || "Please contact us for a custom Flow plan.", "info");
                 } else if (result.code === "flow_upgrade_required") {
                     flowRequestedCompanySize = result.company_size || size;
                     flowBillingMode = result.billing_mode || "company";
@@ -4215,8 +4860,8 @@ HTML_TEMPLATE = r"""
                     applyFlowUI();
                     openFlowSection();
                     showToast(flowBillingMode === "company"
-                        ? `${flowRequestedCompanySize} people needs the ${result.required_tier} plan. Choose it below to continue.`
-                        : `Your per-person plan needs to cover ${flowRequestedCompanySize} people. Confirm the new total below.`, "info");
+                        ? `${flowRequestedCompanySize} people needs the 51-100 company plan (Rs 7,999/month). Choose it below to continue.`
+                        : `Your per-user plan needs to cover ${flowRequestedCompanySize} people. Confirm the new total below.`, "info");
                 } else {
                     showToast(result.error || "Could not update the people limit.", "error");
                 }
@@ -5338,10 +5983,10 @@ def terms_page():
                 "Flow is sold as a 30-day period and must be renewed manually; Tasko does not store card details "
                 "or charge you automatically. Prices are in Indian rupees (INR) and are shown on the Flow page "
                 "before you pay.",
-                "Per-seat billing is &#8377;199 per person per month, including the CEO. Whole-company billing is "
-                "&#8377;499 (2-10 people), &#8377;699 (10-50), &#8377;899 (50-100), &#8377;1099 (100-200) or "
-                "&#8377;1599 (200+ people) per month. The headcount band you buy is also your workspace's people "
-                "limit.",
+                "Per-user billing is &#8377;149 per person per month, including the CEO, for workspaces with up to "
+                "50 people. Whole-company billing is &#8377;7,999 per month for workspaces with 51-100 people. "
+                "Workspaces with more than 100 people are set up with our team.",
+                "The number of people you pay for is also your workspace's people limit.",
                 "Payments are processed by PayU India. By paying you also agree to PayU's terms. Tasko activates "
                 "Flow only after PayU confirms a successful payment of the amount calculated on our server.",
             ]),
@@ -5454,6 +6099,510 @@ def refund_page():
 _favicon_cache = {"bytes": None}
 
 
+# ---------------------------------------------------------------------------
+# PC-locked admin console pages
+# ---------------------------------------------------------------------------
+ADMIN_CSS = """
+:root { --bg:#07090e; --card:#0f1523; --border:#1a2234; --text:#ededef; --sub:#8a95a5;
+        --accent:#5e6ad2; --green:#34d399; --amber:#fbbf24; --red:#f87171; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; line-height:1.55; }
+a { color:#8b95f7; text-decoration:none; }
+a:hover { text-decoration:underline; }
+.wrap { max-width:1180px; margin:0 auto; padding:28px 22px 70px; }
+.admin-head { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; margin-bottom:22px; }
+.admin-head .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:1.05rem; }
+.admin-head .brand img { width:28px; height:28px; border-radius:8px; }
+.admin-head .tag { color:var(--sub); font-size:0.72rem; border:1px solid var(--border); border-radius:999px; padding:3px 9px; letter-spacing:.04em; }
+.nav-links { display:flex; gap:8px; flex-wrap:wrap; }
+.nav-links a { padding:8px 13px; border:1px solid var(--border); border-radius:9px; font-size:.82rem; color:var(--text); background:var(--card); }
+.nav-links a.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+h1 { font-size:1.55rem; margin:0 0 4px; }
+.sub { color:var(--sub); font-size:.9rem; margin:0 0 20px; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:14px; margin-bottom:22px; }
+.stat { background:var(--card); border:1px solid var(--border); border-radius:13px; padding:16px; }
+.stat .label { color:var(--sub); font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }
+.stat .value { font-size:1.65rem; font-weight:700; margin-top:5px; }
+.stat .note { color:var(--sub); font-size:.78rem; margin-top:3px; }
+.panel { background:var(--card); border:1px solid var(--border); border-radius:13px; padding:18px; margin-bottom:18px; }
+.panel h2 { font-size:.95rem; margin:0 0 12px; }
+table { width:100%; border-collapse:collapse; font-size:.82rem; }
+th, td { text-align:left; padding:8px 9px; border-bottom:1px solid var(--border); vertical-align:top; }
+th { color:var(--sub); font-weight:600; font-size:.72rem; text-transform:uppercase; letter-spacing:.05em; }
+tr:last-child td { border-bottom:none; }
+.badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:.72rem; border:1px solid var(--border); }
+.badge.ok { color:var(--green); border-color:rgba(52,211,153,.35); background:rgba(52,211,153,.1); }
+.badge.no { color:var(--red); border-color:rgba(248,113,113,.35); background:rgba(248,113,113,.1); }
+.badge.warn { color:var(--amber); border-color:rgba(251,191,36,.35); background:rgba(251,191,36,.1); }
+.badge.info { color:#93c5fd; border-color:rgba(147,197,253,.35); background:rgba(147,197,253,.1); }
+.badge.update { color:#a78bfa; border-color:rgba(167,139,250,.35); background:rgba(167,139,250,.1); }
+.badge.warning { color:var(--amber); border-color:rgba(251,191,36,.35); background:rgba(251,191,36,.1); }
+.toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
+.toolbar label { color:var(--sub); font-size:.82rem; display:flex; align-items:center; gap:7px; }
+form.stack { display:grid; gap:12px; }
+label.field { display:grid; gap:5px; font-size:.8rem; color:var(--sub); }
+input[type=text], input[type=url], textarea, select { width:100%; padding:10px 11px; border-radius:9px;
+  border:1px solid var(--border); background:#0a0f1a; color:var(--text); font:inherit; }
+textarea { min-height:100px; resize:vertical; }
+.row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+button, .button { width:auto; padding:9px 16px; border-radius:9px; border:1px solid var(--accent);
+  background:var(--accent); color:#fff; font:inherit; font-size:.85rem; cursor:pointer; }
+button.secondary { background:#0a0f1a; color:var(--text); border-color:var(--border); }
+button.danger { background:rgba(248,113,113,.12); color:var(--red); border-color:rgba(248,113,113,.35); }
+button.small { padding:5px 10px; font-size:.75rem; }
+.notice { padding:10px 13px; border-radius:9px; margin-bottom:14px; font-size:.85rem; border:1px solid var(--border); }
+.notice.ok { color:var(--green); background:rgba(52,211,153,.08); }
+.notice.err { color:var(--red); background:rgba(248,113,113,.08); }
+.empty { color:var(--sub); font-size:.85rem; padding:10px 0; }
+@media (max-width:700px) { .row { grid-template-columns:1fr; } }
+"""
+
+
+def render_admin_page(title, content, script=""):
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow, noarchive">
+    <title>{html_lib.escape(title)} - Tasko Admin</title>
+    <link rel="icon" href="/favicon.ico">
+    <style>{ADMIN_CSS}</style>
+</head>
+<body>
+    <div class="wrap">
+        <div class="admin-head">
+            <div class="brand">
+                <img src="/favicon.ico" alt="Tasko">
+                <span>Tasko Admin</span>
+                <span class="tag">PC LOCKED</span>
+            </div>
+            <div class="nav-links">
+                <a href="/admin/analytics" class="{'active' if title.startswith('Analytics') else ''}">Analytics</a>
+                <a href="/admin/commands" class="{'active' if title.startswith('Universal') else ''}">Universal Commands</a>
+                <a href="/app">Open app</a>
+                <a href="/admin/lock">Lock this PC</a>
+            </div>
+        </div>
+        {content}
+    </div>
+    {f'<script>{script}</script>' if script else ''}
+</body>
+</html>"""
+
+
+def format_admin_time(epoch):
+    if not epoch:
+        return "-"
+    return datetime.datetime.fromtimestamp(int(epoch), APP_TZ).strftime("%d %b %Y, %H:%M")
+
+
+@app.route("/admin/unlock", methods=["GET", "POST"])
+def admin_unlock():
+    """One-time device authorization. Without the exact secret this route is a 404."""
+    if not ADMIN_DEVICE_SECRET:
+        abort(404)
+    token = request.values.get("token", "")
+    try:
+        token_ok = bool(token) and hmac.compare_digest(str(token), ADMIN_DEVICE_SECRET)
+    except TypeError:
+        token_ok = False
+    if not token_ok:
+        abort(404)
+    if is_rate_limited("admin_unlock", request.remote_addr or "unknown", 10, 600):
+        abort(404)
+    response = redirect(url_for("admin_analytics"))
+    fingerprint = hashlib.sha256(ADMIN_DEVICE_SECRET.encode("utf-8")).hexdigest()[:16]
+    response.set_cookie(
+        ADMIN_COOKIE_NAME,
+        _admin_device_serializer.dumps({"scope": "admin", "fp": fingerprint}),
+        max_age=ADMIN_COOKIE_MAX_AGE,
+        httponly=True,
+        secure=request.is_secure,
+        samesite="Strict",
+        path="/",
+    )
+    return response
+
+
+@app.route("/admin/lock", methods=["GET", "POST"])
+@require_admin_device
+def admin_lock():
+    response = redirect(url_for("landing_page"))
+    response.delete_cookie(
+        ADMIN_COOKIE_NAME, path="/", secure=request.is_secure,
+        httponly=True, samesite="Strict"
+    )
+    return response
+
+
+@app.route("/admin")
+@require_admin_device
+def admin_home():
+    return redirect(url_for("admin_analytics"))
+
+
+@app.route("/admin/analytics")
+@require_admin_device
+def admin_analytics():
+    content = """
+    <h1>Analytics</h1>
+    <p class="sub">Live workspace, people and revenue metrics from this Tasko database.</p>
+    <div class="toolbar">
+        <label><input type="checkbox" id="autoRefresh" checked> Auto-refresh every 15 seconds</label>
+        <div class="nav-links"><a href="/admin/commands">Send a universal command</a></div>
+    </div>
+    <div class="notice err" id="analyticsError" style="display:none;"></div>
+    <div class="grid">
+        <div class="stat"><div class="label">Online now (5 min)</div><div class="value" id="statOnline">-</div><div class="note" id="statOnlineNote">of - registered</div></div>
+        <div class="stat"><div class="label">Total registered users</div><div class="value" id="statTotal">-</div><div class="note">All accounts</div></div>
+        <div class="stat"><div class="label">Any paid Flow purchase?</div><div class="value" id="statPurchased">-</div><div class="note" id="statPurchasedNote">PayU status</div></div>
+        <div class="stat"><div class="label">Paid transactions</div><div class="value" id="statPaid">-</div><div class="note">Successful PayU payments</div></div>
+        <div class="stat"><div class="label">Active Flow workspaces</div><div class="value" id="statFlow">-</div><div class="note">Unexpired plans</div></div>
+        <div class="stat"><div class="label">Revenue collected</div><div class="value" id="statRevenue">-</div><div class="note">Sum of paid checkouts</div></div>
+    </div>
+    <div class="panel">
+        <h2>Role breakdown</h2>
+        <table>
+            <thead><tr><th>Role</th><th>Online</th><th>% of online</th><th>Total</th><th>% of total</th></tr></thead>
+            <tbody>
+                <tr><td>CEO</td><td id="ceoOnline">-</td><td id="ceoOnlinePct">-</td><td id="ceoTotal">-</td><td id="ceoTotalPct">-</td></tr>
+                <tr><td>Employee</td><td id="empOnline">-</td><td id="empOnlinePct">-</td><td id="empTotal">-</td><td id="empTotalPct">-</td></tr>
+            </tbody>
+        </table>
+    </div>
+    <div class="panel">
+        <h2>Recent workspace signups</h2>
+        <div id="signups"><div class="empty">Loading...</div></div>
+    </div>
+    <div class="panel">
+        <h2>Recent PayU payment attempts</h2>
+        <div id="payments"><div class="empty">Loading...</div></div>
+    </div>
+    """
+    script = r"""
+    function esc(value) {
+        return String(value == null ? "" : value).replace(/[&<>"']/g, c => (
+            {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
+        ));
+    }
+    function money(paise) {
+        return "\u20b9" + (Number(paise || 0) / 100).toLocaleString("en-IN", {maximumFractionDigits: 2});
+    }
+    function when(epoch) {
+        return epoch ? new Date(epoch * 1000).toLocaleString() : "-";
+    }
+    function setText(id, value) { const el = document.getElementById(id); if (el) el.textContent = value; }
+    async function loadAnalytics() {
+        const errorBox = document.getElementById("analyticsError");
+        try {
+            const res = await fetch("/admin/api/analytics", {headers: {"Accept": "application/json"}});
+            if (!res.ok) {
+                errorBox.style.display = "block";
+                errorBox.textContent = res.status === 404
+                    ? "This admin console is locked on this PC. Re-open the unlock link."
+                    : "Could not load analytics (HTTP " + res.status + ").";
+                return;
+            }
+            errorBox.style.display = "none";
+            const data = await res.json();
+            setText("statOnline", data.users.online);
+            setText("statOnlineNote", "of " + data.users.total + " registered (" + data.users.online_percent + "%)");
+            setText("statTotal", data.users.total);
+            setText("statPurchased", data.monetization.has_paid_plan ? "Yes" : "No");
+            setText("statPurchasedNote", data.monetization.has_paid_plan ? "At least one paid checkout" : "No paid purchases yet");
+            setText("statPaid", data.monetization.paid_transactions);
+            setText("statFlow", data.monetization.active_flow_workspaces);
+            setText("statRevenue", money(data.monetization.revenue_paise));
+            setText("ceoOnline", data.roles.ceo.online);
+            setText("ceoOnlinePct", data.roles.ceo.online_percent + "%");
+            setText("ceoTotal", data.roles.ceo.total);
+            setText("ceoTotalPct", data.roles.ceo.total_percent + "%");
+            setText("empOnline", data.roles.employee.online);
+            setText("empOnlinePct", data.roles.employee.online_percent + "%");
+            setText("empTotal", data.roles.employee.total);
+            setText("empTotalPct", data.roles.employee.total_percent + "%");
+
+            const signups = document.getElementById("signups");
+            signups.innerHTML = data.recent_signups.length === 0
+                ? '<div class="empty">No signups yet.</div>'
+                : '<table><thead><tr><th>Workspace</th><th>CEO</th><th>People</th><th>Created</th></tr></thead><tbody>' +
+                  data.recent_signups.map(s =>
+                    '<tr><td>' + esc(s.company_name || s.company_id) + '<br><span style="color:var(--sub);font-size:.75rem;">' + esc(s.company_id) + '</span></td>' +
+                    '<td>' + esc(s.ceo_name || "-") + '</td><td>' + esc(s.people) + '</td><td>' + esc(when(s.created_at)) + '</td></tr>'
+                  ).join("") + '</tbody></table>';
+
+            const payments = document.getElementById("payments");
+            payments.innerHTML = data.recent_payments.length === 0
+                ? '<div class="empty">No PayU attempts yet.</div>'
+                : '<table><thead><tr><th>When</th><th>Workspace</th><th>Plan</th><th>Amount</th><th>Status</th></tr></thead><tbody>' +
+                  data.recent_payments.map(p =>
+                    '<tr><td>' + esc(when(p.created_at)) + '</td><td>' + esc(p.company_name || p.company_id) + '</td>' +
+                    '<td>' + esc(p.billing_mode || "-") + (p.headcount_tier ? " / " + esc(p.headcount_tier) : "") + '</td>' +
+                    '<td>' + esc(money(p.amount_paise)) + '</td><td><span class="badge ' +
+                    (p.status === "paid" ? "ok" : (p.status === "pending" ? "warn" : "no")) + '">' + esc(p.status) + '</span></td></tr>'
+                  ).join("") + '</tbody></table>';
+        } catch (err) {
+            errorBox.style.display = "block";
+            errorBox.textContent = "Could not reach the analytics endpoint.";
+        }
+    }
+    document.addEventListener("DOMContentLoaded", function () {
+        loadAnalytics();
+        setInterval(function () {
+            if (document.getElementById("autoRefresh").checked) loadAnalytics();
+        }, 15000);
+    });
+    """
+    return render_admin_page("Analytics", content, script)
+
+
+@app.route("/admin/api/analytics")
+@require_admin_device
+def admin_analytics_data():
+    with get_db() as conn:
+        payload = _admin_metrics(conn)
+    return jsonify(payload)
+
+
+def _audience_reach(conn, audience):
+    if audience == "all":
+        row = conn.execute("SELECT COUNT(*) AS c FROM users WHERE status = 'Approved'").fetchone()
+    else:
+        role = "CEO" if audience == "ceo" else "Employee"
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM users WHERE status = 'Approved' AND role = ?", (role,)
+        ).fetchone()
+    return int(row["c"] or 0)
+
+
+def _render_command_history(rows):
+    if not rows:
+        return '<div class="empty">No commands sent yet.</div>'
+    body = []
+    for row in rows:
+        severity = row["severity"] if row["severity"] in ("info", "update", "warning") else "info"
+        recalled = row["recalled_at"] is not None
+        status = '<span class="badge warn">Recalled</span>' if recalled else '<span class="badge ok">Live</span>'
+        action = "" if recalled else (
+            '<form method="post" action="/admin/commands/recall" style="display:inline;margin:0;">'
+            f'<input type="hidden" name="notification_id" value="{int(row["id"])}">'
+            '<button class="danger small" type="submit">Recall</button></form>'
+        )
+        body.append(
+            "<tr>"
+            f"<td>{int(row['id'])}</td>"
+            f"<td><b>{html_lib.escape(row['title'])}</b><br>"
+            f"<span style=\"color:var(--sub);font-size:.78rem;\">{html_lib.escape((row['body'] or '')[:110])}</span></td>"
+            f"<td><span class=\"badge {severity}\">{html_lib.escape(severity)}</span></td>"
+            f"<td>{html_lib.escape(row['audience'])}</td>"
+            f"<td>{int(row['reach'] or 0)}</td>"
+            f"<td>{html_lib.escape(format_admin_time(row['created_at']))}</td>"
+            f"<td>{status}</td><td>{action}</td>"
+            "</tr>"
+        )
+    return (
+        "<table><thead><tr><th>#</th><th>Command</th><th>Type</th><th>Audience</th>"
+        "<th>Reach</th><th>Sent</th><th>Status</th><th></th></tr></thead><tbody>"
+        + "".join(body) + "</tbody></table>"
+    )
+
+
+@app.route("/admin/commands")
+@require_admin_device
+def admin_commands():
+    notice = ""
+    notice_class = "ok"
+    if request.args.get("sent"):
+        notice = "Universal command sent."
+    elif request.args.get("recalled"):
+        notice = "Broadcast recalled and removed from user feeds."
+    elif request.args.get("error"):
+        notice = request.args.get("error", "Could not send the command.")
+        notice_class = "err"
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM system_notifications ORDER BY id DESC LIMIT 100"
+        ).fetchall()
+        total = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"] or 0
+        approved = conn.execute(
+            "SELECT COUNT(*) AS c FROM users WHERE status = 'Approved'"
+        ).fetchone()["c"] or 0
+    history = _render_command_history(rows)
+    content = f"""
+    <h1>Universal Commands</h1>
+    <p class="sub">Broadcast a system notification to every workspace (or one role). Approximate reach:
+       {int(approved)} approved of {int(total)} registered accounts.</p>
+    {f'<div class="notice {notice_class}">{html_lib.escape(notice)}</div>' if notice else ''}
+    <div class="panel">
+        <h2>Compose broadcast</h2>
+        <form class="stack" method="post" action="/admin/commands/send">
+            <label class="field">Title
+                <input type="text" name="title" maxlength="120" required placeholder="Scheduled maintenance on Sunday">
+            </label>
+            <label class="field">Message
+                <textarea name="body" maxlength="1000" required placeholder="Tasko will be read-only from 2-4 AM IST."></textarea>
+            </label>
+            <div class="row">
+                <label class="field">Type
+                    <select name="severity">
+                        <option value="info">Info</option>
+                        <option value="update">Update</option>
+                        <option value="warning">Warning</option>
+                    </select>
+                </label>
+                <label class="field">Audience
+                    <select name="audience">
+                        <option value="all">All workspaces</option>
+                        <option value="ceo">CEOs only</option>
+                        <option value="employee">Employees only</option>
+                    </select>
+                </label>
+            </div>
+            <div class="row">
+                <label class="field">Optional link URL
+                    <input type="text" name="link_url" maxlength="500" placeholder="/app or https://...">
+                </label>
+                <label class="field">Optional link label
+                    <input type="text" name="link_label" maxlength="40" placeholder="Open Tasko">
+                </label>
+            </div>
+            <div><button type="submit">Send to users</button></div>
+        </form>
+    </div>
+    <div class="panel">
+        <h2>Sent commands ({len(rows)})</h2>
+        {history}
+    </div>
+    """
+    return render_admin_page("Universal Commands", content)
+
+
+@app.route("/admin/commands/send", methods=["POST"])
+@require_admin_device
+def admin_commands_send():
+    title = clean_text(request.form.get("title"), 120)
+    body = clean_text(request.form.get("body"), 1000)
+    severity = clean_text(request.form.get("severity"), 20).lower()
+    audience = clean_text(request.form.get("audience"), 20).lower()
+    link_label = clean_text(request.form.get("link_label"), 40)
+    if not title or not body:
+        return redirect(url_for("admin_commands", error="Title and message are required."))
+    if severity not in ("info", "update", "warning"):
+        return redirect(url_for("admin_commands", error="Unknown notification type."))
+    if audience not in ("all", "ceo", "employee"):
+        return redirect(url_for("admin_commands", error="Unknown audience."))
+    try:
+        link_url = safe_notification_link(request.form.get("link_url"))
+    except ValueError as exc:
+        return redirect(url_for("admin_commands", error=str(exc)))
+    with get_db() as conn:
+        reach = _audience_reach(conn, audience)
+        conn.execute(
+            "INSERT INTO system_notifications "
+            "(title, body, severity, audience, link_url, link_label, reach, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (title, body, severity, audience, link_url, link_label, reach,
+             "admin-pc", int(time.time()))
+        )
+    return redirect(url_for("admin_commands", sent=1))
+
+
+@app.route("/admin/commands/recall", methods=["POST"])
+@require_admin_device
+def admin_commands_recall():
+    notification_id = parse_int(request.form.get("notification_id"))
+    if notification_id is None:
+        return redirect(url_for("admin_commands", error="Invalid command id."))
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE system_notifications SET recalled_at = ? WHERE id = ? AND recalled_at IS NULL",
+            (int(time.time()), notification_id)
+        )
+    return redirect(url_for("admin_commands", recalled=1))
+
+
+# ---------------------------------------------------------------------------
+# Notification Center API (all logged-in users)
+# ---------------------------------------------------------------------------
+@app.route("/api/notifications", methods=["GET"])
+@require_auth
+def api_notifications():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    after_id = parse_int(request.args.get("after_id")) or 0
+    with get_db() as conn:
+        rows = _visible_notifications(conn, user, after_id=after_id)
+        unread = _unread_notification_count(conn, user)
+    return jsonify({
+        "success": True,
+        "notifications": [
+            _notification_row(row, read=bool(row["is_read"])) for row in rows
+        ],
+        "unread_count": unread,
+    })
+
+
+@app.route("/api/notifications/count", methods=["GET"])
+@require_auth
+def api_notifications_count():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    with get_db() as conn:
+        unread = _unread_notification_count(conn, user)
+        latest = conn.execute(
+            "SELECT MAX(id) AS latest FROM system_notifications WHERE recalled_at IS NULL"
+        ).fetchone()["latest"] or 0
+    return jsonify({"success": True, "unread_count": unread, "latest_id": int(latest)})
+
+
+@app.route("/api/notifications/read", methods=["POST"])
+@require_auth
+def api_notification_read():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    notification_id = parse_int(get_body().get("notification_id"))
+    if notification_id is None:
+        return jsonify({"error": "Invalid notification."}), 400
+    audience = _notification_audience(user["role"])
+    with get_db() as conn:
+        visible = conn.execute(
+            "SELECT id FROM system_notifications "
+            "WHERE id = ? AND recalled_at IS NULL AND audience IN ('all', ?)",
+            (notification_id, audience)
+        ).fetchone()
+        if not visible:
+            return jsonify({"error": "Notification not found."}), 404
+        conn.execute(
+            "INSERT OR REPLACE INTO notification_reads (user_email, notification_id, read_at) "
+            "VALUES (?, ?, ?)",
+            (user["email"], notification_id, int(time.time()))
+        )
+        unread = _unread_notification_count(conn, user)
+    return jsonify({"success": True, "unread_count": unread})
+
+
+@app.route("/api/notifications/read-all", methods=["POST"])
+@require_auth
+def api_notifications_read_all():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    audience = _notification_audience(user["role"])
+    now_ts = int(time.time())
+    with get_db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO notification_reads (user_email, notification_id, read_at) "
+            "SELECT ?, id, ? FROM system_notifications "
+            "WHERE recalled_at IS NULL AND audience IN ('all', ?)",
+            (user["email"], now_ts, audience)
+        )
+    return jsonify({"success": True, "unread_count": 0})
+
+
 def build_favicon_png():
     size = 256
     img = Image.new("RGBA", (size, size), (11, 15, 23, 255))
@@ -5486,9 +6635,10 @@ def _insert_or_reapply(conn, existing, fields):
         )
     else:
         conn.execute(
-            "INSERT INTO users (email, name, password_hash, role, status, stance, permissions, company_id, company_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO users (email, name, password_hash, role, status, stance, permissions, company_id, company_name, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (fields["email"], fields["name"], fields["password_hash"], fields["role"], fields["status"], fields["stance"],
-             fields["permissions"], fields["company_id"], fields["company_name"])
+             fields["permissions"], fields["company_id"], fields["company_name"], int(time.time()))
         )
 
 
@@ -6709,9 +7859,9 @@ def update_company():
 def update_company_size():
     """The CEO can change the workspace's people limit at any time.
 
-    If a paid company plan is active and the new limit no longer fits its band,
-    the change is refused with a Flow upgrade request instead of silently
-    letting the workspace outgrow what it paid for.
+    A per-user Flow plan covers up to 50 people; growing past that requires the
+    flat 51-100 plan. Above 100 people self-serve checkout is closed and the CEO
+    is directed to the team instead.
     """
     admin = request.current_user
     if admin["role"] != "CEO":
@@ -6731,29 +7881,35 @@ def update_company_size():
                          f"{used}."
             }), 400
 
-        plan = ensure_workspace_plan(conn, company_id)
         flow = flow_plan_status(conn, company_id)
-        if flow["active"] and flow["billing_mode"] == "company":
-            tier = flow["headcount_tier"]
-            if not tier_can_hold(tier, size):
-                needed = required_company_tier(size)
+        if flow["active"]:
+            if size > FLOW_SELF_SERVE_MAX_SEATS:
                 return jsonify({
-                    "error": f"{size} people needs the {needed} plan.",
-                    "code": "flow_upgrade_required",
-                    "billing_mode": "company",
-                    "required_tier": needed,
-                    "price": FLOW_COMPANY_PRICES.get(needed, 0),
+                    "error": FLOW_CONTACT_MESSAGE,
+                    "code": "contact_sales",
+                    "contact_email": FLOW_CONTACT_EMAIL,
                     "company_size": size,
                 }), 402
-        if flow["active"] and flow["billing_mode"] == "individual" and size > flow["seat_limit"]:
-            return jsonify({
-                "error": f"Your per-person plan covers {flow['seat_limit']} people. "
-                         f"Upgrade to cover {size}.",
-                "code": "flow_upgrade_required",
-                "billing_mode": "individual",
-                "price": size * FLOW_PER_SEAT_PRICE,
-                "company_size": size,
-            }), 402
+            if flow["billing_mode"] == "individual" and size > 50:
+                return jsonify({
+                    "error": f"Your per-user plan covers up to 50 people. "
+                             f"Choose the 51-100 company plan for {size} people.",
+                    "code": "flow_upgrade_required",
+                    "billing_mode": "company",
+                    "required_tier": "51-100",
+                    "price": FLOW_COMPANY_PRICES["51-100"],
+                    "company_size": size,
+                }), 402
+            if flow["billing_mode"] == "individual" and size > flow["seat_limit"]:
+                return jsonify({
+                    "error": f"Your per-user plan covers {flow['seat_limit']} people. "
+                             f"Upgrade to cover {size}.",
+                    "code": "flow_upgrade_required",
+                    "billing_mode": "individual",
+                    "required_tier": "1-50",
+                    "price": size * FLOW_PER_SEAT_PRICE,
+                    "company_size": size,
+                }), 402
 
         conn.execute(
             "UPDATE workspace_plans SET seat_limit = ?, updated_at = ? WHERE company_id = ?",
@@ -7027,7 +8183,7 @@ def start_flow_checkout():
     headcount_tier = clean_text(data.get("headcount_tier"), 20)
     requested_limit = parse_int(data.get("company_size"))
     if billing_mode is None:
-        return jsonify({"error": "Please choose per-seat or company billing."}), 400
+        return jsonify({"error": "Please choose a Flow plan."}), 400
 
     try:
         with get_db() as conn:
@@ -7040,6 +8196,12 @@ def start_flow_checkout():
                 if requested_limit < used:
                     return jsonify({"error": f"You already have {used} people in the workspace."}), 400
             checkout = create_flow_checkout(conn, user, billing_mode, headcount_tier, requested_limit)
+    except FlowContactSales as exc:
+        return jsonify({
+            "error": str(exc),
+            "code": "contact_sales",
+            "contact_email": FLOW_CONTACT_EMAIL,
+        }), 409
     except FlowPaymentUnavailable as exc:
         return jsonify({"error": str(exc), "code": "payu_not_configured"}), 503
     except sqlite3.OperationalError:

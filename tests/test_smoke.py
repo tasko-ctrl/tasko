@@ -6,6 +6,7 @@ They run against a throwaway SQLite database in a temp folder, so the real
 
 import hashlib  # noqa: E402
 import os
+import sqlite3
 import sys
 import tempfile
 
@@ -23,6 +24,7 @@ os.environ["PAYU_MERCHANT_KEY"] = "test-merchant-key"
 os.environ["PAYU_MERCHANT_SALT"] = "test-merchant-salt"
 os.environ["PAYU_ENV"] = "test"
 os.environ["PUBLIC_BASE_URL"] = "https://tasko.test"
+os.environ["ADMIN_DEVICE_SECRET"] = "test-admin-device-secret-123"
 os.environ.pop("EMAIL_FROM", None)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -93,6 +95,12 @@ def auth(token):
     return {"Authorization": f"Bearer {token}"}
 
 
+def unlock_admin(client):
+    response = client.get(f"/admin/unlock?token={Tasko.ADMIN_DEVICE_SECRET}")
+    assert response.status_code == 302, response.data
+    return response
+
+
 PAYU_TEST_KEY = "test-merchant-key"
 PAYU_TEST_SALT = "test-merchant-salt"
 
@@ -141,15 +149,21 @@ def deliver_payu(client, checkout, status="success", amount=None, path="/api/pay
     return client.post(path, data=fields)
 
 
-def start_flow_checkout(client, token, billing_mode="company", headcount_tier="2-10", **extra):
+def start_flow_checkout(client, token, billing_mode="individual", headcount_tier="1-50", **extra):
     body = {"billing_mode": billing_mode, "headcount_tier": headcount_tier}
     body.update(extra)
     return client.post("/api/flow/checkout", headers=auth(token), json=body)
 
 
-def enable_flow(client, token, billing_mode="company", headcount_tier="2-10"):
-    """Create a checkout, deliver a valid PayU success reply, and return the new status."""
-    started = start_flow_checkout(client, token, billing_mode, headcount_tier)
+def enable_flow(client, token, billing_mode="company", headcount_tier="51-100", **extra):
+    """Create a checkout, deliver a valid PayU success reply, and return the new status.
+
+    Defaults to the flat company plan with room for test employees; pricing tests
+    pass an explicit per-user plan.
+    """
+    if billing_mode == "company" and "company_size" not in extra:
+        extra["company_size"] = 100
+    started = start_flow_checkout(client, token, billing_mode, headcount_tier, **extra)
     assert started.status_code == 200, started.get_json()
     checkout = started.get_json()["checkout"]
     delivered = deliver_payu(client, checkout)
@@ -176,6 +190,12 @@ def test_landing_and_app_pages(client):
     # PayU's cross-origin form POST must survive the CSP.
     csp = client.get("/app").headers["Content-Security-Policy"]
     assert "form-action *" in csp
+    # The Flow pricing UI carries the new 3-tier labels.
+    assert "1-50 people" in page
+    assert "51-100 people" in page
+    assert "Contact us" in page
+    assert "Do you have over 100 employees in your workspace?" in page
+    assert "taskofeedback@gmail.com" in page
 
 
 def test_ceo_can_create_workspace_and_task(client):
@@ -714,6 +734,28 @@ def _workspace_with_employee(client, suffix):
     return ceo, employee, company_id
 
 
+def add_approved_members(company_id, count, prefix):
+    """Add approved employees directly so seat-count pricing can be tested cheaply."""
+    with Tasko.get_db() as conn:
+        for index in range(count):
+            conn.execute(
+                "INSERT OR IGNORE INTO users "
+                "(email, name, password_hash, role, status, stance, permissions, company_id, company_name) "
+                "VALUES (?, ?, ?, 'Employee', 'Approved', '', '[]', ?, 'Bulk Co')",
+                (f"{prefix}{index}@bulk.test", f"{prefix}{index}", None, str(company_id)),
+            )
+
+
+def workspace_with_people(client, suffix, total):
+    """A CEO workspace whose seat usage is exactly `total` (CEO included)."""
+    ceo = signup(client, f"BulkBoss{suffix}", f"bulkboss{suffix}@bulk.test",
+                 company_name=f"Bulk {suffix}", company_size=max(total, 1))
+    company_id = str(ceo["user"]["company_id"])
+    if total > 1:
+        add_approved_members(company_id, total - 1, suffix.lower())
+    return ceo, company_id
+
+
 def test_free_plan_blocks_flow_features_but_core_work_still_works(client):
     ceo, employee, company_id = _workspace_with_employee(client, "Free")
     headers = auth(ceo["token"])
@@ -755,24 +797,44 @@ def test_flow_checkout_prices_and_activation(client):
     status = client.get("/api/flow/status", headers=headers).get_json()
     assert status["flow"]["tier"] == "free"
     assert status["flow"]["member_count"] == 1
-    assert status["flow"]["price_per_seat"] == 199
-    assert status["flow"]["company_prices"]["200+"] == 1599
+    assert status["flow"]["price_per_seat"] == 149
+    assert status["flow"]["company_prices"]["51-100"] == 7999
+    assert status["flow"]["headcount_tiers"] == ["1-50", "51-100"]
     assert status["flow"]["provider"] == "payu"
     assert status["flow"]["payment_ready"] is True
 
-    company = start_flow_checkout(client, ceo["token"], "company", "100-200").get_json()["checkout"]
-    assert company["amount_paise"] == 109900
+    company = start_flow_checkout(client, ceo["token"], "company", "51-100",
+                                  company_size=60).get_json()["checkout"]
+    assert company["amount_paise"] == 799900
     assert company["provider"] == "payu"
     assert company["action"] == "https://test.payu.in/_payment"
     assert company["params"]["txnid"] == company["txnid"]
-    assert company["params"]["amount"] == "1099.00"
+    assert company["params"]["amount"] == "7999.00"
+    assert company["seat_limit"] == 60
 
-    individual = start_flow_checkout(client, ceo["token"], "individual", "2-10").get_json()["checkout"]
-    assert individual["amount_paise"] == 19900
+    individual = start_flow_checkout(client, ceo["token"], "individual", "1-50",
+                                     company_size=1).get_json()["checkout"]
+    assert individual["amount_paise"] == 14900
     assert individual["seats"] == 1
+    assert individual["params"]["amount"] == "149.00"
 
-    bad = start_flow_checkout(client, ceo["token"], "company", "500+")
-    assert bad.status_code == 400
+    ten = start_flow_checkout(client, ceo["token"], "individual", "1-50",
+                              company_size=10).get_json()["checkout"]
+    assert ten["amount_paise"] == 149000
+
+    fifty = start_flow_checkout(client, ceo["token"], "individual", "1-50",
+                                company_size=50).get_json()["checkout"]
+    assert fifty["amount_paise"] == 745000
+
+    hundred = start_flow_checkout(client, ceo["token"], "company", "51-100",
+                                  company_size=100).get_json()["checkout"]
+    assert hundred["amount_paise"] == 799900
+    assert hundred["seat_limit"] == 100
+
+    too_big = start_flow_checkout(client, ceo["token"], "company", "51-100",
+                                  company_size=101)
+    assert too_big.status_code == 409
+    assert too_big.get_json()["code"] == "contact_sales"
 
     # PayU redirects the browser to its success URL with a signed reply.
     confirmed = deliver_payu(client, individual, path="/api/payu/success")
@@ -807,11 +869,11 @@ def test_early_renewal_adds_thirty_days_to_the_existing_expiry(client):
 
 def test_per_seat_alias_is_accepted(client):
     ceo = signup(client, "SeatAlias", "seatalias@flow.test", company_name="Seat Alias")
-    checkout = start_flow_checkout(client, ceo["token"], "per_seat", "2-10")
+    checkout = start_flow_checkout(client, ceo["token"], "per_seat", "1-50", company_size=10)
     assert checkout.status_code == 200, checkout.get_json()
     body = checkout.get_json()["checkout"]
     assert body["billing_mode"] == "individual"
-    assert body["amount_paise"] == 19900
+    assert body["amount_paise"] == 149000
 
 
 def test_payu_rejects_a_tampered_hash(client):
@@ -838,7 +900,7 @@ def test_payu_rejects_a_tampered_hash(client):
 
 def test_payu_amount_mismatch_never_activates(client):
     ceo = signup(client, "CheapPay", "cheappay@flow.test", company_name="Cheap Pay")
-    checkout = start_flow_checkout(client, ceo["token"], "company", "2-10").get_json()["checkout"]
+    checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
 
     # Valid hash, but the payer claims a smaller amount: never activate.
     underpaid = deliver_payu(client, checkout, amount="1.00")
@@ -901,7 +963,7 @@ def test_employee_can_request_the_ceo_to_pay(client):
     # Employees cannot read the CEO's request list or start a checkout.
     assert client.get("/api/flow/requests", headers=employee_headers).status_code == 403
     assert client.post("/api/flow/checkout", headers=employee_headers, json={
-        "billing_mode": "company", "headcount_tier": "2-10",
+        "billing_mode": "individual", "headcount_tier": "1-50",
     }).status_code == 403
     # The CEO himself does not "request" a payment.
     assert client.post("/api/flow/request", headers=auth(ceo["token"]), json={}).status_code == 400
@@ -967,7 +1029,7 @@ def test_payu_convenience_fee_total_is_accepted(client):
     """If PayU's total includes a fee, the base amount must still match our price."""
     ceo = signup(client, "FeePay", "feepay@flow.test", company_name="Fee Pay")
     checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
-    fields = payu_reply(checkout, amount="509.00")
+    fields = payu_reply(checkout, amount="159.00")
     fields["additional_charges"] = "10.00"
     fields["hash"] = payu_reverse_hash(fields)
     delivered = client.post("/api/payu/webhook", data=fields)
@@ -989,14 +1051,14 @@ def test_payu_hash_formulas_match_payu_documentation():
     """Literal strings from PayU's docs, independent of the implementation helpers."""
     salt = "abc123salt"
     key = "merchantKey"
-    product = "Tasko Flow - per-seat - 30 days"
+    product = "Tasko Flow - 1-50 users - 30 days"
     params = {
-        "key": key, "txnid": "TF123", "amount": "199.00", "productinfo": product,
+        "key": key, "txnid": "TF123", "amount": "149.00", "productinfo": product,
         "firstname": "Asha", "email": "asha@example.com",
         "udf1": "tasko-flow", "udf2": "individual", "udf3": "", "udf4": "1", "udf5": "1",
     }
     request_string = (
-        "merchantKey|TF123|199.00|Tasko Flow - per-seat - 30 days|Asha|asha@example.com"
+        "merchantKey|TF123|149.00|Tasko Flow - 1-50 users - 30 days|Asha|asha@example.com"
         "|tasko-flow|individual||1|1||||||abc123salt"
     )
     assert Tasko.payu_request_hash(params, salt) == \
@@ -1005,11 +1067,11 @@ def test_payu_hash_formulas_match_payu_documentation():
     reply = {
         "status": "success", "udf1": "tasko-flow", "udf2": "individual", "udf3": "",
         "udf4": "1", "udf5": "1", "email": "asha@example.com", "firstname": "Asha",
-        "productinfo": product, "amount": "199.00", "txnid": "TF123", "key": key,
+        "productinfo": product, "amount": "149.00", "txnid": "TF123", "key": key,
     }
     response_string = (
         "abc123salt|success||||||1|1||individual|tasko-flow|asha@example.com|Asha"
-        "|Tasko Flow - per-seat - 30 days|199.00|TF123|merchantKey"
+        "|Tasko Flow - 1-50 users - 30 days|149.00|TF123|merchantKey"
     )
     assert Tasko.payu_response_hash(reply, salt) == \
         hashlib.sha512(response_string.encode("utf-8")).hexdigest()
@@ -1019,10 +1081,23 @@ def test_payu_hash_formulas_match_payu_documentation():
     assert Tasko.payu_response_hash(reply, salt) == \
         hashlib.sha512(("12.50|" + response_string).encode("utf-8")).hexdigest()
 
-    assert Tasko.paise_to_payu_amount(109900) == "1099.00"
-    assert Tasko.payu_amount_to_paise("1099.00") == 109900
-    assert Tasko.payu_amount_to_paise("1099") == 109900
-    assert Tasko.payu_amount_to_paise("1099.001") is None
+    assert Tasko.paise_to_payu_amount(799900) == "7999.00"
+    assert Tasko.payu_amount_to_paise("7999.00") == 799900
+    assert Tasko.payu_amount_to_paise("7999") == 799900
+    assert Tasko.payu_amount_to_paise("7999.001") is None
+
+
+def test_tier_labels_are_normalized():
+    assert Tasko.normalize_tier_label("2-10") == "1-50"
+    assert Tasko.normalize_tier_label("10-50") == "1-50"
+    assert Tasko.normalize_tier_label("50-100") == "51-100"
+    assert Tasko.normalize_tier_label("100-200") == "100+"
+    assert Tasko.normalize_tier_label("200+") == "100+"
+    assert Tasko.required_company_tier(1) == "1-50"
+    assert Tasko.required_company_tier(50) == "1-50"
+    assert Tasko.required_company_tier(51) == "51-100"
+    assert Tasko.required_company_tier(100) == "51-100"
+    assert Tasko.required_company_tier(101) == "100+"
 
 
 def test_legal_pages_are_public(client):
@@ -1059,7 +1134,7 @@ def test_company_size_is_a_hard_people_limit(client):
     status = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
     assert status["seat_limit"] == 2
     assert status["seats_used"] == 1
-    assert status["required_tier"] == "2-10"
+    assert status["required_tier"] == "1-50"
 
     first = signup(client, "LimitOne", "limitone@capacity.test", role="Employee", company_id=company_id)
     assert first["user"]["status"] == "Pending"
@@ -1079,50 +1154,157 @@ def test_company_size_is_a_hard_people_limit(client):
     assert retried.status_code == 200
 
 
-def test_company_checkout_rejects_a_band_below_the_people_limit(client):
-    ceo = signup(client, "BigBoss", "bigboss@capacity.test", company_name="Big Capacity",
-                 company_size=25)
+def test_checkout_rejects_fewer_seats_than_current_members(client):
+    ceo, company_id = workspace_with_people(client, "Members", total=3)
     headers = auth(ceo["token"])
 
-    too_small = client.post("/api/flow/checkout", headers=headers, json={
-        "billing_mode": "company", "headcount_tier": "2-10",
-    })
+    too_small = start_flow_checkout(client, ceo["token"], "individual", "1-50",
+                                    company_size=2)
     assert too_small.status_code == 400
-    assert "10-50" in too_small.get_json()["error"]
+    assert "3 people" in too_small.get_json()["error"]
 
-    right_size = start_flow_checkout(client, ceo["token"], "company", "10-50")
-    assert right_size.status_code == 200, right_size.get_json()
-    checkout = right_size.get_json()["checkout"]
-    assert checkout["amount_paise"] == 69900
-    assert checkout["seat_limit"] == 25
+    exact = start_flow_checkout(client, ceo["token"], "individual", "1-50",
+                                company_size=3)
+    assert exact.status_code == 200, exact.get_json()
+    checkout = exact.get_json()["checkout"]
+    assert checkout["amount_paise"] == 3 * 14900
+    assert checkout["seats"] == 3
+    assert checkout["seat_limit"] == 3
 
     assert deliver_payu(client, checkout).status_code == 200
     flow = client.get("/api/flow/status", headers=headers).get_json()["flow"]
-    assert flow["headcount_tier"] == "10-50"
-    assert flow["seat_limit"] == 25
+    assert flow["billing_mode"] == "individual"
+    assert flow["headcount_tier"] == "1-50"
+    assert flow["seat_limit"] == 3
+
+
+def test_per_user_price_uses_the_actual_people(client):
+    """1, 10 and 50 real people are charged exactly Rs 149 each (CEO included)."""
+    for total in (1, 10, 50):
+        ceo, company_id = workspace_with_people(client, f"Users{total}", total=total)
+        started = start_flow_checkout(client, ceo["token"], "individual", "1-50")
+        assert started.status_code == 200, started.get_json()
+        checkout = started.get_json()["checkout"]
+        assert checkout["seats"] == total
+        assert checkout["amount_paise"] == total * 14900
+        assert checkout["params"]["amount"] == f"{total * 149}.00"
+        assert checkout["seat_limit"] == total
+        assert Tasko.payu_request_hash(checkout["params"], Tasko.PAYU_MERCHANT_SALT) == \
+            checkout["params"]["hash"]
+
+        with Tasko.get_db() as conn:
+            stored = conn.execute(
+                "SELECT amount_paise, status FROM checkout_sessions WHERE payu_txnid = ?",
+                (checkout["txnid"],)
+            ).fetchone()
+        assert stored["amount_paise"] == total * 14900
+        assert stored["status"] == "pending"
+
+        assert deliver_payu(client, checkout).status_code == 200
+        flow = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
+        assert flow["active"] is True
+        assert flow["seats"] == total
+        assert flow["seat_limit"] == total
+
+
+def test_client_supplied_prices_are_ignored(client):
+    ceo = signup(client, "NoTrust", "notrust@flow.test", company_name="No Trust")
+    started = start_flow_checkout(client, ceo["token"], "individual", "1-50",
+                                  company_size=10, amount=1, amount_paise=1, price=1)
+    assert started.status_code == 200, started.get_json()
+    checkout = started.get_json()["checkout"]
+    assert checkout["amount_paise"] == 10 * 14900
+    assert checkout["params"]["amount"] == "1490.00"
+
+
+def test_fifty_one_to_hundred_people_pay_the_flat_company_price(client):
+    for total in (51, 75, 100):
+        ceo, company_id = workspace_with_people(client, f"Flat{total}", total=total)
+
+        blocked = start_flow_checkout(client, ceo["token"], "individual", "1-50",
+                                      company_size=total)
+        assert blocked.status_code == 400, total
+        assert "51-100 company plan" in blocked.get_json()["error"]
+
+        started = start_flow_checkout(client, ceo["token"], "company", "51-100",
+                                      company_size=total)
+        assert started.status_code == 200, started.get_json()
+        checkout = started.get_json()["checkout"]
+        assert checkout["amount_paise"] == 799900
+        assert checkout["seat_limit"] == total
+        assert checkout["params"]["amount"] == "7999.00"
+
+        assert deliver_payu(client, checkout).status_code == 200
+        flow = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
+        assert flow["active"] is True
+        assert flow["headcount_tier"] == "51-100"
+        assert flow["seat_limit"] == total
+
+
+def test_more_than_hundred_people_must_contact_us(client):
+    ceo, company_id = workspace_with_people(client, "Huge", total=101)
+    headers = auth(ceo["token"])
+
+    status = client.get("/api/flow/status", headers=headers).get_json()["flow"]
+    assert status["requires_contact"] is True
+    assert status["max_self_serve_seats"] == 100
+    assert status["contact_email"] == Tasko.FLOW_CONTACT_EMAIL
+
+    for mode, tier in (("individual", "1-50"), ("company", "51-100")):
+        refused = start_flow_checkout(client, ceo["token"], mode, tier, company_size=101)
+        assert refused.status_code == 409, mode
+        assert refused.get_json()["code"] == "contact_sales"
+        assert Tasko.FLOW_CONTACT_EMAIL in refused.get_json()["error"]
+
+    with Tasko.get_db() as conn:
+        rows = conn.execute("SELECT COUNT(*) AS c FROM checkout_sessions WHERE company_id = ?",
+                            (company_id,)).fetchone()
+    assert rows["c"] == 0
 
 
 def test_ceo_can_change_the_people_limit_and_is_asked_to_upgrade(client):
     ceo = signup(client, "SizeBoss", "sizeboss@capacity.test", company_name="Size Co",
                  company_size=5)
     headers = auth(ceo["token"])
-    enable_flow(client, ceo["token"], headcount_tier="2-10")
+    flow = enable_flow(client, ceo["token"], "individual", "1-50", company_size=5)["flow"]
+    assert flow["seat_limit"] == 5
 
-    shrunk = client.post("/api/admin/update-company-size", headers=headers, json={"company_size": 8})
-    assert shrunk.status_code == 200, shrunk.get_json()
-    assert shrunk.get_json()["flow"]["seat_limit"] == 8
-
-    upgrade = client.post("/api/admin/update-company-size", headers=headers, json={"company_size": 25})
+    # Growing past the paid per-user seats asks for a bigger per-user plan.
+    upgrade = client.post("/api/admin/update-company-size", headers=headers,
+                          json={"company_size": 8})
     assert upgrade.status_code == 402
     assert upgrade.get_json()["code"] == "flow_upgrade_required"
-    assert upgrade.get_json()["required_tier"] == "10-50"
+    assert upgrade.get_json()["billing_mode"] == "individual"
+    assert upgrade.get_json()["required_tier"] == "1-50"
+    assert upgrade.get_json()["price"] == 8 * 149
 
-    # Checkout can carry the bigger requested limit so the upgrade completes in one step.
-    started = start_flow_checkout(client, ceo["token"], "company", "10-50", company_size=25)
+    started = start_flow_checkout(client, ceo["token"], "individual", "1-50",
+                                  company_size=8)
     assert started.status_code == 200, started.get_json()
     checkout = started.get_json()["checkout"]
+    assert checkout["amount_paise"] == 8 * 14900
     assert deliver_payu(client, checkout).status_code == 200
-    assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 25
+    assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 8
+
+    # Growing past 50 people requires the flat company plan.
+    company_upgrade = client.post("/api/admin/update-company-size", headers=headers,
+                                  json={"company_size": 60})
+    assert company_upgrade.status_code == 402
+    assert company_upgrade.get_json()["billing_mode"] == "company"
+    assert company_upgrade.get_json()["required_tier"] == "51-100"
+    assert company_upgrade.get_json()["price"] == 7999
+
+    started = start_flow_checkout(client, ceo["token"], "company", "51-100",
+                                  company_size=60)
+    assert started.status_code == 200, started.get_json()
+    assert deliver_payu(client, started.get_json()["checkout"]).status_code == 200
+    assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 60
+
+    # Above 100 people the CEO is directed to contact sales.
+    contact = client.post("/api/admin/update-company-size", headers=headers,
+                          json={"company_size": 101})
+    assert contact.status_code == 402
+    assert contact.get_json()["code"] == "contact_sales"
 
     # A limit below the people already inside is refused.
     small = client.post("/api/admin/update-company-size", headers=headers, json={"company_size": 0})
@@ -1138,7 +1320,7 @@ def test_individual_plan_unlocks_only_the_seats_it_pays_for(client):
     ceo = signup(client, "SeatBoss", "seatboss@capacity.test", company_name="Seat Co",
                  company_size=10)
     headers = auth(ceo["token"])
-    flow = enable_flow(client, ceo["token"], billing_mode="individual")["flow"]
+    flow = enable_flow(client, ceo["token"], "individual", "1-50", company_size=1)["flow"]
     assert flow["seat_limit"] == 1
 
     full = start_signup(client, "SeatOne", "seatone@capacity.test", role="Employee",
@@ -1150,12 +1332,12 @@ def test_individual_plan_unlocks_only_the_seats_it_pays_for(client):
     assert upgrade.get_json()["billing_mode"] == "individual"
 
     started = client.post("/api/flow/checkout", headers=headers, json={
-        "billing_mode": "individual", "company_size": 3,
+        "billing_mode": "individual", "headcount_tier": "1-50", "company_size": 3,
     })
     assert started.status_code == 200, started.get_json()
     checkout = started.get_json()["checkout"]
     assert checkout["seats"] == 3
-    assert checkout["amount_paise"] == 59700
+    assert checkout["amount_paise"] == 3 * 14900
 
 
 # ---------------------------------------------------------------------------
@@ -1379,3 +1561,285 @@ def test_forgot_password_cooldown_lockout_and_kicked_users(client):
     assert client.post("/api/admin/kick-employee", headers=auth(ceo["token"]), json={"email": "sam@reset.test"}).status_code == 200
     assert _forgot(client, "sam@reset.test").status_code == 200
     assert "sam@reset.test" not in SENT_RESET  # removed members get no reset e-mail
+
+# ---------------------------------------------------------------------------
+# PC-locked admin console and Notification Center
+# ---------------------------------------------------------------------------
+def test_admin_console_is_hidden_without_the_pc_cookie(client):
+    for path in ("/admin", "/admin/analytics", "/admin/commands", "/admin/api/analytics"):
+        assert client.get(path).status_code == 404, path
+    assert client.get("/admin/unlock?token=definitely-wrong").status_code == 404
+    assert client.get("/admin/analytics").status_code == 404
+    # Method probes must not reveal the admin routes either.
+    assert client.get("/admin/commands/send").status_code == 404
+    assert client.post("/admin/api/analytics").status_code == 404
+
+
+def test_admin_unlock_rejects_non_ascii_or_wrong_tokens(client):
+    assert client.get("/admin/unlock?token=%C3%A9").status_code == 404
+    assert client.get("/admin/unlock?token=wrong").status_code == 404
+    assert client.get("/admin/analytics").status_code == 404
+
+
+def test_admin_unlock_sets_a_long_lived_pc_cookie_and_can_be_locked(client):
+    unlock = unlock_admin(client)
+    cookie = unlock.headers.get("Set-Cookie", "")
+    assert Tasko.ADMIN_COOKIE_NAME in cookie
+    assert "HttpOnly" in cookie
+    assert "SameSite=Strict" in cookie
+    assert f"Max-Age={Tasko.ADMIN_COOKIE_MAX_AGE}" in cookie
+    assert "Secure" not in cookie  # test client uses http
+
+    page = client.get("/admin/analytics")
+    assert page.status_code == 200
+    assert "Analytics" in page.get_data(as_text=True)
+    assert client.get("/admin/commands").status_code == 200
+    assert client.get("/admin/api/analytics").status_code == 200
+
+    locked = client.get("/admin/lock")
+    assert locked.status_code == 302
+    assert client.get("/admin/analytics").status_code == 404
+
+
+def test_admin_cookie_is_secure_over_https_and_dies_with_the_secret(client, monkeypatch):
+    unlock = client.get(
+        f"/admin/unlock?token={Tasko.ADMIN_DEVICE_SECRET}",
+        base_url="https://taskoworkspace.test"
+    )
+    assert unlock.status_code == 302
+    cookie = unlock.headers.get("Set-Cookie", "")
+    assert "Secure" in cookie
+    assert "SameSite=Strict" in cookie
+    assert client.get("/admin/analytics", base_url="https://taskoworkspace.test").status_code == 200
+
+    # Rotating the secret invalidates the old PC cookie.
+    monkeypatch.setattr(Tasko, "ADMIN_DEVICE_SECRET", "a-different-secret")
+    assert client.get("/admin/analytics", base_url="https://taskoworkspace.test").status_code == 404
+
+
+def test_admin_is_disabled_when_the_secret_is_missing(client, monkeypatch):
+    monkeypatch.setattr(Tasko, "ADMIN_DEVICE_SECRET", "")
+    assert client.get("/admin/unlock?token=anything").status_code == 404
+    client.set_cookie(Tasko.ADMIN_COOKIE_NAME, "forged-cookie")
+    assert client.get("/admin/analytics").status_code == 404
+    assert client.get("/admin/api/analytics").status_code == 404
+
+
+def test_admin_rejects_a_forged_cookie(client):
+    client.set_cookie(Tasko.ADMIN_COOKIE_NAME, "not-a-signed-value")
+    assert client.get("/admin/analytics").status_code == 404
+    assert client.get("/admin/api/analytics").status_code == 404
+
+
+def test_admin_analytics_counts_roles_and_revenue(client):
+    import time as _time
+
+    unlock_admin(client)
+    before = client.get("/admin/api/analytics").get_json()
+
+    ceo_one = signup(client, "AnaBossOne", "anaboss1@admin.test", company_name="Analytics One")
+    ceo_two = signup(client, "AnaBossTwo", "anaboss2@admin.test", company_name="Analytics Two")
+    company_one = str(ceo_one["user"]["company_id"])
+    add_approved_members(company_one, 3, "analytics")
+
+    now = int(_time.time())
+    with Tasko.get_db() as conn:
+        conn.execute("UPDATE users SET last_seen_at = ? WHERE email = ?", (now, "anaboss1@admin.test"))
+        conn.execute("UPDATE users SET last_seen_at = ? WHERE email = ?", (now, "analytics0@bulk.test"))
+        conn.execute("UPDATE users SET last_seen_at = ? WHERE email = ?", (now, "analytics1@bulk.test"))
+        conn.execute("UPDATE users SET last_seen_at = 0 WHERE email IN (?, ?)",
+                     ("anaboss2@admin.test", "analytics2@bulk.test"))
+
+    after = client.get("/admin/api/analytics").get_json()
+    assert after["users"]["total"] - before["users"]["total"] == 5
+    assert after["users"]["online"] - before["users"]["online"] == 3
+    assert after["roles"]["ceo"]["total"] - before["roles"]["ceo"]["total"] == 2
+    assert after["roles"]["ceo"]["online"] - before["roles"]["ceo"]["online"] == 1
+    assert after["roles"]["employee"]["total"] - before["roles"]["employee"]["total"] == 3
+    assert after["roles"]["employee"]["online"] - before["roles"]["employee"]["online"] == 2
+    online = after["users"]["online"]
+    total = after["users"]["total"]
+    assert after["roles"]["ceo"]["online_percent"] == round(after["roles"]["ceo"]["online"] * 100.0 / online, 1)
+    assert after["roles"]["employee"]["online_percent"] == round(after["roles"]["employee"]["online"] * 100.0 / online, 1)
+    assert after["roles"]["ceo"]["total_percent"] == round(after["roles"]["ceo"]["total"] * 100.0 / total, 1)
+    assert after["roles"]["employee"]["total_percent"] == round(after["roles"]["employee"]["total"] * 100.0 / total, 1)
+
+    # No paid purchase in this test yet (earlier tests may already have some).
+    paid_before = before["monetization"]["paid_transactions"]
+    revenue_before = before["monetization"]["revenue_paise"]
+    flow_before = before["monetization"]["active_flow_workspaces"]
+
+    enable_flow(client, ceo_one["token"], "company", "51-100", company_size=100)
+    paid = client.get("/admin/api/analytics").get_json()
+    assert paid["monetization"]["has_paid_plan"] is True
+    assert paid["monetization"]["paid_transactions"] == paid_before + 1
+    assert paid["monetization"]["revenue_paise"] == revenue_before + 799900
+    assert paid["monetization"]["revenue_inr"] == round((revenue_before + 799900) / 100.0, 2)
+    assert paid["monetization"]["active_flow_workspaces"] == flow_before + 1
+    assert any(p["amount_paise"] == 799900 and p["status"] == "paid"
+               for p in paid["recent_payments"])
+    assert any(s["company_name"] == "Analytics One" for s in paid["recent_signups"])
+
+
+def test_admin_metrics_percentage_math_in_isolation():
+    """2 CEOs (1 online) + 3 employees (2 online): exact percentages."""
+    import time as _time
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE users (email TEXT PRIMARY KEY, name TEXT, role TEXT, status TEXT,
+            company_id TEXT, company_name TEXT, last_seen_at INTEGER DEFAULT 0,
+            created_at INTEGER DEFAULT 0);
+        CREATE TABLE workspace_plans (company_id TEXT PRIMARY KEY, plan_tier TEXT,
+            plan_expires_at INTEGER, updated_at INTEGER DEFAULT 0);
+        CREATE TABLE checkout_sessions (id TEXT PRIMARY KEY, company_id TEXT, email TEXT,
+            billing_mode TEXT, headcount_tier TEXT, amount_paise INTEGER, status TEXT,
+            payu_status TEXT DEFAULT '', provider TEXT DEFAULT 'payu', created_at INTEGER, paid_at INTEGER);
+    """)
+    now = int(_time.time())
+    rows = [
+        ("ceo1@x.test", "CEO One", "CEO", "Approved", "C1", "One", now, 0),
+        ("ceo2@x.test", "CEO Two", "CEO", "Approved", "C2", "Two", 0, 0),
+        ("emp1@x.test", "Emp One", "Employee", "Approved", "C1", "One", now, 0),
+        ("emp2@x.test", "Emp Two", "Employee", "Approved", "C1", "One", now, 0),
+        ("emp3@x.test", "Emp Three", "Employee", "Approved", "C1", "One", 0, 0),
+    ]
+    conn.executemany("INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    metrics = Tasko._admin_metrics(conn)
+    assert metrics["users"] == {"online": 3, "total": 5, "online_percent": 60.0}
+    assert metrics["roles"]["ceo"]["online"] == 1
+    assert metrics["roles"]["ceo"]["total"] == 2
+    assert metrics["roles"]["ceo"]["online_percent"] == 33.3
+    assert metrics["roles"]["ceo"]["total_percent"] == 40.0
+    assert metrics["roles"]["employee"]["online"] == 2
+    assert metrics["roles"]["employee"]["total"] == 3
+    assert metrics["roles"]["employee"]["online_percent"] == 66.7
+    assert metrics["roles"]["employee"]["total_percent"] == 60.0
+    assert metrics["monetization"]["has_paid_plan"] is False
+    assert metrics["monetization"]["revenue_inr"] == 0.0
+    conn.close()
+
+
+def test_universal_commands_reach_audience_and_can_be_recalled(client):
+    ceo, employee, company_id = _workspace_with_employee(client, "Notify")
+    employee_headers = auth(employee["token"])
+    ceo_headers = auth(ceo["token"])
+    unlock_admin(client)
+
+    employee_before = client.get("/api/notifications/count", headers=employee_headers).get_json()["unread_count"]
+    ceo_before = client.get("/api/notifications/count", headers=ceo_headers).get_json()["unread_count"]
+
+    sent = client.post("/admin/commands/send", data={
+        "title": "All-hands update",
+        "body": "The workspace now supports universal commands.",
+        "severity": "update",
+        "audience": "all",
+        "link_url": "/app",
+        "link_label": "Open Tasko",
+    })
+    assert sent.status_code == 302
+
+    employee_list = client.get("/api/notifications", headers=employee_headers).get_json()
+    assert employee_list["unread_count"] == employee_before + 1
+    assert any(n["title"] == "All-hands update" for n in employee_list["notifications"])
+
+    ceo_only = client.post("/admin/commands/send", data={
+        "title": "CEO-only note",
+        "body": "Renew Flow before the next billing cycle.",
+        "severity": "warning",
+        "audience": "ceo",
+    })
+    assert ceo_only.status_code == 302
+
+    # Employees must not receive a CEO-only broadcast.
+    employee_after = client.get("/api/notifications/count", headers=employee_headers).get_json()["unread_count"]
+    assert employee_after == employee_before + 1
+    ceo_after = client.get("/api/notifications/count", headers=ceo_headers).get_json()["unread_count"]
+    assert ceo_after == ceo_before + 2
+
+    page = client.get("/admin/commands").get_data(as_text=True)
+    assert "All-hands update" in page and "CEO-only note" in page
+
+    with Tasko.get_db() as conn:
+        cid = conn.execute(
+            "SELECT id FROM system_notifications WHERE title = 'CEO-only note' ORDER BY id DESC LIMIT 1"
+        ).fetchone()["id"]
+
+    assert client.post("/admin/commands/recall", data={"notification_id": cid}).status_code == 302
+    ceo_recalled = client.get("/api/notifications/count", headers=ceo_headers).get_json()["unread_count"]
+    assert ceo_recalled == ceo_before + 1
+    assert "Recalled" in client.get("/admin/commands").get_data(as_text=True)
+
+    # Links are validated: javascript: must never be stored.
+    with Tasko.get_db() as conn:
+        count_before = conn.execute("SELECT COUNT(*) AS c FROM system_notifications").fetchone()["c"]
+    bad = client.post("/admin/commands/send", data={
+        "title": "Bad link", "body": "x", "severity": "info",
+        "audience": "all", "link_url": "javascript:alert(1)",
+    })
+    assert bad.status_code == 302
+    with Tasko.get_db() as conn:
+        count_after = conn.execute("SELECT COUNT(*) AS c FROM system_notifications").fetchone()["c"]
+    assert count_after == count_before
+
+
+def test_notification_read_state_is_per_user(client):
+    ceo, employee, company_id = _workspace_with_employee(client, "Reads")
+    employee_headers = auth(employee["token"])
+    ceo_headers = auth(ceo["token"])
+    unlock_admin(client)
+
+    employee_before = client.get("/api/notifications/count", headers=employee_headers).get_json()["unread_count"]
+    ceo_before = client.get("/api/notifications/count", headers=ceo_headers).get_json()["unread_count"]
+
+    for index in (1, 2):
+        assert client.post("/admin/commands/send", data={
+            "title": f"Read test {index}",
+            "body": f"Message {index}",
+            "severity": "info",
+            "audience": "all",
+        }).status_code == 302
+
+    listing = client.get("/api/notifications", headers=employee_headers).get_json()
+    assert listing["unread_count"] == employee_before + 2
+    targets = [n for n in listing["notifications"] if n["title"].startswith("Read test ")]
+    assert len(targets) == 2
+
+    first = client.post("/api/notifications/read", headers=employee_headers,
+                        json={"notification_id": targets[0]["id"]})
+    assert first.status_code == 200
+    assert first.get_json()["unread_count"] == employee_before + 1
+    # Marking the same notification again is idempotent.
+    repeat = client.post("/api/notifications/read", headers=employee_headers,
+                         json={"notification_id": targets[0]["id"]})
+    assert repeat.get_json()["unread_count"] == employee_before + 1
+
+    # Another user still has both unread.
+    assert client.get("/api/notifications/count", headers=ceo_headers).get_json()["unread_count"] == ceo_before + 2
+
+    all_read = client.post("/api/notifications/read-all", headers=employee_headers)
+    assert all_read.status_code == 200
+    assert client.get("/api/notifications/count", headers=employee_headers).get_json()["unread_count"] == 0
+    assert client.get("/api/notifications/count", headers=ceo_headers).get_json()["unread_count"] == ceo_before + 2
+
+    # Notification APIs require a valid session.
+    assert client.get("/api/notifications").status_code == 401
+    assert client.get("/api/notifications/count").status_code == 401
+
+
+def test_last_seen_updates_but_is_throttled(client):
+    ceo = signup(client, "SeenBoss", "seenboss@seen.test", company_name="Seen Co")
+    headers = auth(ceo["token"])
+    assert client.get("/api/flow/status", headers=headers).status_code == 200
+
+    with Tasko.get_db() as conn:
+        first = conn.execute("SELECT last_seen_at FROM users WHERE email = ?",
+                             ("seenboss@seen.test",)).fetchone()["last_seen_at"]
+    assert int(first) > 0
+
+    client.get("/api/flow/status", headers=headers)
+    with Tasko.get_db() as conn:
+        second = conn.execute("SELECT last_seen_at FROM users WHERE email = ?",
+                              ("seenboss@seen.test",)).fetchone()["last_seen_at"]
+    assert int(second) == int(first)

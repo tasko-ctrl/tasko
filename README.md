@@ -48,22 +48,21 @@ employee approvals and activity logs fully working. Three features are Flow-only
 
 Flow is bought by the CEO from the **Flow** page. Pricing:
 
-| Mode | Price |
+| Plan | Price |
 | --- | --- |
-| Per person | ₹199 / person / month (the CEO is counted as a person) |
-| Whole company, 2-10 | ₹499 / month |
-| Whole company, 10-50 | ₹699 / month |
-| Whole company, 50-100 | ₹899 / month |
-| Whole company, 100-200 | ₹1,099 / month |
-| Whole company, 200+ | ₹1,599 / month |
+| Up to 50 people | ₹149 / person / month (the CEO is counted as a person) |
+| 51-100 people | ₹7,999 / company / month (flat) |
+| More than 100 people | Contact us — self-serve checkout is disabled |
 
-The selected headcount band is also the workspace's **people limit**. A 500-person
-workspace must choose the 200+ band; picking 2-10 is refused, so nobody can pay for 10
-people and fill the workspace with 500. The CEO is asked how many people the company has
-when creating the workspace (employees are never asked). The limit is editable in
-**Settings**, and increasing it past the paid band opens the matching Flow upgrade.
-New employees see "This workspace is full... Ask your CEO to increase the people limit"
-once every seat is taken.
+The number of people you pay for is also the workspace's **people limit**. Per-user
+plans cover at most 50 people; a workspace with 51-100 people must use the ₹7,999
+company plan. A workspace with more than 100 people cannot start a PayU checkout and is
+directed to contact support. Picking a seat count below the people already in the
+workspace is refused, so nobody can underpay. The CEO is asked how many people the
+company has when creating the workspace (employees are never asked). The limit is
+editable in **Settings**, and increasing it past the paid plan opens the matching Flow
+upgrade. New employees see "This workspace is full... Ask your CEO to increase the people
+limit" once every seat is taken.
 
 A confirmed plan runs for 30 days. Employees can press **Request CEO to pay for Flow**;
 the request appears on the CEO's Flow page and is closed automatically when Flow is bought.
@@ -110,6 +109,24 @@ PayU's reverse hash is checked with a constant-time comparison, the transaction 
 the same mode (test/live) as the checkout, and the paid amount must match the server-side
 price to the paisa. Gating on the backend returns HTTP `402` with
 `{"code": "flow_required", ...}`.
+
+## Admin console (PC-locked)
+
+Set `ADMIN_DEVICE_SECRET` to a long random string in Railway (leaving it empty disables
+the whole area). On the one admin PC, open:
+
+```
+https://<your-domain>/admin/unlock?token=<ADMIN_DEVICE_SECRET>
+```
+
+This sets a signed, HttpOnly, SameSite=Strict cookie for 365 days (Secure on HTTPS).
+`/admin/analytics` shows online/total users, CEO vs Employee percentages, paid PayU
+transactions, active Flow workspaces and INR revenue; `/admin/commands` sends a
+notification to everyone or to CEOs/employees only and can recall it. `/admin/lock`
+revokes the cookie on that PC. Every `/admin/*` URL returns 404 without the cookie.
+
+The same broadcasts appear in the app's notification bell for every signed-in user,
+with per-user read state and a "Mark all as read" action.
 
 ## Run locally
 
@@ -189,6 +206,11 @@ Back up the whole `DATA_DIR` volume. SQLite runs in WAL mode; copy the `.db`,
 | GET | `/api/flow/checkout/<id>` | poll one checkout's status after returning from PayU |
 | POST | `/api/payu/success`, `/api/payu/failure` | PayU browser callbacks (hash-verified) |
 | POST | `/api/payu/webhook` | PayU dashboard webhook (same verification, idempotent) |
+| GET | `/api/notifications`, `/api/notifications/count` | global broadcasts + unread count for the signed-in user |
+| POST | `/api/notifications/read`, `/api/notifications/read-all` | per-user read state |
+| GET/POST | `/admin/unlock?token=…`, `/admin/lock` | authorize/revoke this admin PC |
+| GET | `/admin/analytics`, `/admin/api/analytics` | PC-locked metrics (404 without the device cookie) |
+| GET/POST | `/admin/commands`, `/admin/commands/send`, `/admin/commands/recall` | PC-locked broadcasts |
 | GET/POST | `/api/phone/*` | Twilio Verify flow (admin endpoints require approval) |
 
 ## Tests
