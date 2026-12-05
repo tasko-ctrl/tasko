@@ -2382,6 +2382,9 @@ HTML_TEMPLATE = r"""
         .quick-link { transition: transform 0.2s var(--ease-out-expo), color 0.2s; display: inline-block; }
         .quick-link:hover { transform: translateX(2px); color: var(--accent-hover); }
         #authContainer .card:hover { transform: translateY(-2px); box-shadow: 0 24px 60px -20px rgba(0,0,0,0.75); }
+        .flow-hero { background-size: 180% 180%; animation: gradientShift 9s ease infinite; }
+        .flow-feature.unlocked .flow-dot { animation: softGlow 2.2s ease-in-out infinite; }
+        .flow-status-badge.active { animation: softGlow 2.6s ease-in-out infinite; }
     </style>
 </head>
 <body>
@@ -6266,6 +6269,26 @@ button.small { padding:5px 10px; font-size:.75rem; }
 .notice.err { color:var(--red); background:rgba(248,113,113,.08); }
 .empty { color:var(--sub); font-size:.85rem; padding:10px 0; }
 @media (max-width:700px) { .row { grid-template-columns:1fr; } }
+@keyframes adminRise { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:translateY(0); } }
+@keyframes adminGradient { 0% { background-position:0% 50%; } 100% { background-position:200% 50%; } }
+.admin-head { animation: adminRise .45s cubic-bezier(0.16,1,0.3,1) backwards; }
+.panel { animation: adminRise .5s cubic-bezier(0.16,1,0.3,1) backwards; transition: border-color .25s, box-shadow .25s, transform .25s; }
+.panel:nth-of-type(2) { animation-delay:.05s; }
+.panel:nth-of-type(3) { animation-delay:.10s; }
+.panel:nth-of-type(4) { animation-delay:.15s; }
+.panel:hover { transform:translateY(-2px); border-color:rgba(94,106,210,.35); box-shadow:0 18px 44px -28px rgba(0,0,0,.9); }
+.stat { animation: adminRise .45s cubic-bezier(0.16,1,0.3,1) backwards; }
+.stat:nth-child(2) { animation-delay:.03s; } .stat:nth-child(3) { animation-delay:.06s; }
+.stat:nth-child(4) { animation-delay:.09s; } .stat:nth-child(5) { animation-delay:.12s; }
+.stat:nth-child(6) { animation-delay:.15s; }
+.stat .value { background:linear-gradient(90deg,#fff,#c7cdff,#fff); background-size:220% auto;
+  -webkit-background-clip:text; background-clip:text; color:transparent; animation:adminGradient 6s linear infinite; }
+button:active { transform:scale(.97); }
+tbody tr { transition: background .2s, transform .2s; }
+tbody tr:hover { background:rgba(94,106,210,.07); transform:translateX(2px); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration:.01ms !important; transition-duration:.01ms !important; }
+}
 """
 
 
