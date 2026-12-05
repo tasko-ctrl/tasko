@@ -963,6 +963,18 @@ def test_checkout_reports_a_locked_database_clearly(client, monkeypatch):
     assert response.get_json()["code"] == "db_busy"
 
 
+def test_payu_convenience_fee_total_is_accepted(client):
+    """If PayU's total includes a fee, the base amount must still match our price."""
+    ceo = signup(client, "FeePay", "feepay@flow.test", company_name="Fee Pay")
+    checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
+    fields = payu_reply(checkout, amount="509.00")
+    fields["additional_charges"] = "10.00"
+    fields["hash"] = payu_reverse_hash(fields)
+    delivered = client.post("/api/payu/webhook", data=fields)
+    assert delivered.status_code == 200, delivered.data
+    assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is True
+
+
 def test_payu_json_webhook_is_accepted(client):
     """PayU docs disagree on form vs JSON webhooks, so both are supported."""
     ceo = signup(client, "JsonPay", "jsonpay@flow.test", company_name="Json Pay")

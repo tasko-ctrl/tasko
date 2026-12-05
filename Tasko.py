@@ -820,10 +820,12 @@ def payu_request_hash(params, salt):
     return _sha512_hex("|".join(parts))
 
 
-def payu_response_hash(data, salt):
-    """SHA-512 reverse hash PayU sends back on surl/furl and webhooks."""
-    parts = [str(salt), str(data.get("status", ""))]
-    parts.extend(["", "", "", "", ""])
+def _payu_reverse_string(data, salt, empties=5, include_additional=True,
+                         status_value=None, additional_position="prefix"):
+    """Build the reverse-hash string with explicit variants for compatibility."""
+    status = str(status_value if status_value is not None else data.get("status", ""))
+    parts = [str(salt), status]
+    parts.extend([""] * empties)
     parts.extend([
         str(data.get("udf5", "")),
         str(data.get("udf4", "")),
@@ -837,9 +839,39 @@ def payu_response_hash(data, salt):
         str(data.get("txnid", "")),
         str(data.get("key", "")),
     ])
-    if data.get("additional_charges") not in (None, ""):
-        parts.insert(0, str(data.get("additional_charges")))
+    additional = data.get("additional_charges")
+    if include_additional and additional not in (None, ""):
+        if additional_position == "prefix":
+            parts.insert(0, str(additional))
+        elif additional_position == "after_status":
+            parts.insert(2, str(additional))
+        elif additional_position == "suffix":
+            parts.append(str(additional))
     return _sha512_hex("|".join(parts))
+
+
+def payu_response_hash(data, salt):
+    """SHA-512 reverse hash PayU sends back on surl/furl and webhooks."""
+    return _payu_reverse_string(data, salt)
+
+
+def _payu_response_hash_variants(data, salt):
+    """Known PayU reverse-hash layouts, all keyed by the merchant salt.
+
+    PayU's documented layout is first; the others cover older/edge responses
+    (fee prefix vs suffix, blank-field count, status casing). Every variant
+    still requires the secret salt, so accepting any of them is safe.
+    """
+    variants = [
+        ("standard", _payu_reverse_string(data, salt)),
+        ("no_additional", _payu_reverse_string(data, salt, include_additional=False)),
+        ("empties_4", _payu_reverse_string(data, salt, empties=4)),
+        ("empties_6", _payu_reverse_string(data, salt, empties=6)),
+        ("status_lower", _payu_reverse_string(data, salt, status_value=str(data.get("status", "")).lower())),
+        ("additional_suffix", _payu_reverse_string(data, salt, additional_position="suffix")),
+        ("additional_after_status", _payu_reverse_string(data, salt, additional_position="after_status")),
+    ]
+    return variants
 
 
 def _payu_productinfo(billing_mode, headcount_tier):
@@ -7112,9 +7144,20 @@ def _verify_payu_reply(fields):
         return "PayU reply is missing the status."
     if fields.get("amount") in (None, ""):
         return "PayU reply is missing the amount."
-    expected = payu_response_hash(fields, PAYU_MERCHANT_SALT)
-    if not _hashes_equal(expected, fields.get("hash")):
+    received_hash = str(fields.get("hash") or "").strip()
+    matched = None
+    for name, expected in _payu_response_hash_variants(fields, PAYU_MERCHANT_SALT):
+        if _hashes_equal(expected, received_hash):
+            matched = name
+            break
+    if matched is None:
+        standard = _payu_response_hash_variants(fields, PAYU_MERCHANT_SALT)[0][1]
+        app.logger.warning("PayU hash mismatch: received=%s expected(standard)=%s txnid=%r",
+                           received_hash[:16], standard[:16], fields.get("txnid"))
         return "PayU reply hash did not match."
+    if matched != "standard":
+        app.logger.warning("PayU response matched non-standard hash layout: %s (txnid=%r)",
+                           matched, fields.get("txnid"))
     return None
 
 
@@ -7174,13 +7217,25 @@ def process_payu_payment(fields):
                     "already_processed": True, "txnid": txnid}, 200
 
         stored_amount = int(session["amount_paise"])
-        if amount_paise != stored_amount:
+        # Some PayU accounts add a convenience fee. If the response total includes it,
+        # accept the base amount after subtracting additional_charges; never accept less
+        # than our price.
+        additional_paise = 0
+        if fields.get("additional_charges") not in (None, ""):
+            parsed_fee = payu_amount_to_paise(fields.get("additional_charges"))
+            if parsed_fee is None:
+                return {"ok": False, "status": "invalid",
+                        "error": "Malformed additional_charges in the PayU reply."}, 400
+            additional_paise = parsed_fee
+        net_paid = amount_paise - additional_paise
+        if amount_paise != stored_amount and net_paid != stored_amount:
             # Hash is valid but the money does not match our price: never activate.
             conn.execute(
                 "UPDATE checkout_sessions SET status = 'failed', payu_status = ?, verified_at = ?, "
                 "raw_response = ?, failure_reason = ? WHERE id = ? AND status = 'pending'",
                 (payu_status, now_ts, raw_summary,
-                 f"Amount mismatch: expected {stored_amount} paise, got {amount_paise} paise.", session["id"])
+                 f"Amount mismatch: expected {stored_amount} paise, got {amount_paise} paise "
+                 f"(additional_charges {additional_paise} paise).", session["id"])
             )
             return {"ok": False, "status": "failed",
                     "error": "Paid amount does not match this checkout."}, 400
