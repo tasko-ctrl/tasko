@@ -2288,11 +2288,100 @@ HTML_TEMPLATE = r"""
             margin-top:9px; font-size:0.72rem; color:var(--subtext); }
         .notif-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
         .notif-actions a, .notif-actions button { font-size:0.74rem; }
-        .notif-empty { color:var(--subtext); font-size:0.88rem; text-align:center; padding:44px 16px; }
+        .notif-empty { color:var(--subtext); font-size:0.88rem; text-align:center; padding:44px 16px;
+            animation: emptyPulse 2.6s ease-in-out infinite; }
+        @keyframes emptyPulse { 0%,100% { opacity:.75; } 50% { opacity:1; } }
         .contact-cta { display:block; text-align:center; padding:14px 18px; border-radius:12px;
             background:var(--accent); color:#fff; font-weight:650; font-size:0.9em; margin-top:14px;
             text-decoration:none; transition:background .2s; }
         .contact-cta:hover { background:#727ffd; text-decoration:none; }
+
+        /* --- Extra motion polish --- */
+        @keyframes cardRise {
+            from { opacity: 0; transform: translateY(14px) scale(0.985); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @keyframes notifItemIn {
+            from { opacity: 0; transform: translateX(14px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+        @keyframes bellRing {
+            0%, 100% { transform: rotate(0); }
+            20% { transform: rotate(14deg); }
+            40% { transform: rotate(-11deg); }
+            60% { transform: rotate(8deg); }
+            80% { transform: rotate(-4deg); }
+        }
+        @keyframes badgePop {
+            0% { transform: scale(0.5); opacity: 0.4; }
+            60% { transform: scale(1.25); opacity: 1; }
+            100% { transform: scale(1); }
+        }
+        @keyframes softGlow {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(94, 106, 210, 0.25); }
+            50% { box-shadow: 0 0 0 6px rgba(94, 106, 210, 0); }
+        }
+        @keyframes amountPop {
+            0% { transform: scale(0.92); }
+            60% { transform: scale(1.04); }
+            100% { transform: scale(1); }
+        }
+        @keyframes badgeShimmer {
+            0% { background-position: -220% 0; }
+            100% { background-position: 220% 0; }
+        }
+
+        .main-content { scroll-behavior: smooth; position: relative; isolation: isolate; }
+        .main-content::before {
+            content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1;
+            background:
+                radial-gradient(680px circle at 18% 8%, rgba(94, 106, 210, 0.10), transparent 60%),
+                radial-gradient(540px circle at 88% 78%, rgba(52, 211, 153, 0.06), transparent 60%);
+            animation: orbDrift 26s ease-in-out infinite alternate;
+        }
+        .section-view > .card { animation: cardRise 0.5s var(--ease-out-expo) backwards; }
+        .section-view > .card:nth-child(2) { animation-delay: 0.05s; }
+        .section-view > .card:nth-child(3) { animation-delay: 0.10s; }
+        .section-view > .card:nth-child(4) { animation-delay: 0.15s; }
+        .section-view > .card:nth-child(n+5) { animation-delay: 0.20s; }
+
+        button:active:not(:disabled) { transform: translateY(1px) scale(0.97); }
+        button:disabled { opacity: 0.55; cursor: not-allowed; transform: none !important; }
+        .nav-item:hover { transform: translateX(2px); }
+        .nav-item.active { box-shadow: inset 0 0 0 1px rgba(94, 106, 210, 0.25); }
+
+        .flow-tier { transition: transform 0.25s var(--ease-spring), border-color 0.25s, box-shadow 0.25s, background 0.25s; }
+        .flow-tier:hover { transform: translateY(-3px); box-shadow: 0 14px 32px -18px rgba(94, 106, 210, 0.9); }
+        .flow-tier.selected { animation: softGlow 2.4s ease-in-out infinite; }
+        .flow-amount { animation: amountPop 0.35s var(--ease-spring); }
+        .contact-cta { transition: transform 0.25s var(--ease-spring), box-shadow 0.25s, background 0.2s; }
+        .contact-cta:hover { transform: translateY(-2px); box-shadow: 0 14px 32px -14px rgba(94, 106, 210, 0.8); }
+
+        .notif-bell.has-new svg { animation: bellRing 0.8s var(--ease-out-expo); }
+        .notif-badge.pop { animation: badgePop 0.4s var(--ease-spring); }
+        .notif-item { transition: transform 0.22s var(--ease-out-expo), border-color 0.22s, box-shadow 0.22s; }
+        .notif-item:hover { transform: translateX(-2px); border-color: rgba(94, 106, 210, 0.45); box-shadow: -6px 10px 26px -18px rgba(0,0,0,0.8); }
+        .notif-drawer.active .notif-item { animation: notifItemIn 0.35s var(--ease-out-expo) backwards; }
+        .notif-drawer.active .notif-item:nth-child(1) { animation-delay: 0.02s; }
+        .notif-drawer.active .notif-item:nth-child(2) { animation-delay: 0.06s; }
+        .notif-drawer.active .notif-item:nth-child(3) { animation-delay: 0.10s; }
+        .notif-drawer.active .notif-item:nth-child(4) { animation-delay: 0.14s; }
+        .notif-drawer.active .notif-item:nth-child(n+5) { animation-delay: 0.18s; }
+        .notif-item.unread { box-shadow: inset 3px 0 0 var(--accent); }
+
+        .stat { transition: transform 0.25s var(--ease-out-expo), border-color 0.25s, box-shadow 0.25s; }
+        .stat:hover { transform: translateY(-3px); border-color: rgba(94, 106, 210, 0.45); box-shadow: 0 16px 36px -20px rgba(0,0,0,0.9); }
+        .panel { transition: border-color 0.25s, box-shadow 0.25s; }
+        .panel:hover { border-color: rgba(94, 106, 210, 0.28); }
+        .badge { transition: transform 0.2s var(--ease-spring); }
+        .badge:hover { transform: scale(1.06); }
+        tbody tr { transition: background 0.2s, transform 0.2s var(--ease-out-expo); }
+        tbody tr:hover { background: rgba(94, 106, 210, 0.06); }
+
+        ::selection { background: rgba(94, 106, 210, 0.45); color: #fff; }
+        .quick-link { transition: transform 0.2s var(--ease-out-expo), color 0.2s; display: inline-block; }
+        .quick-link:hover { transform: translateX(2px); color: var(--accent-hover); }
+        #authContainer .card:hover { transform: translateY(-2px); box-shadow: 0 24px 60px -20px rgba(0,0,0,0.75); }
     </style>
 </head>
 <body>
@@ -3041,18 +3130,35 @@ HTML_TEMPLATE = r"""
         // ------------------------------------------------------------------
         let notifPollInterval = null;
         let notifItems = [];
+        let lastNotifCount = 0;
 
         function updateNotifBadge(count) {
             const badge = document.getElementById("notifBadge");
             if (!badge) return;
             const value = Number(count) || 0;
+            const increased = value > lastNotifCount;
             if (value > 0) {
                 badge.textContent = value > 99 ? "99+" : String(value);
                 badge.classList.remove("hidden");
             } else {
                 badge.textContent = "0";
                 badge.classList.add("hidden");
+                const bell = document.getElementById("notifBell");
+                if (bell) bell.classList.remove("has-new");
             }
+            if (increased && value > 0) {
+                badge.classList.remove("pop");
+                void badge.offsetWidth;
+                badge.classList.add("pop");
+                const bell = document.getElementById("notifBell");
+                if (bell) {
+                    bell.classList.remove("has-new");
+                    void bell.offsetWidth;
+                    bell.classList.add("has-new");
+                    setTimeout(() => bell.classList.remove("has-new"), 900);
+                }
+            }
+            lastNotifCount = value;
         }
 
         async function refreshNotificationCount() {
@@ -3717,6 +3823,11 @@ HTML_TEMPLATE = r"""
             target.style.animation = "none";
             void target.offsetWidth;
             target.style.animation = "";
+            const scroller = document.querySelector(".main-content");
+            if (scroller) {
+                const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                scroller.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+            }
             document.querySelectorAll(".nav-item").forEach(el => el.classList.remove("active"));
             if (btnElement) btnElement.classList.add("active");
         };
