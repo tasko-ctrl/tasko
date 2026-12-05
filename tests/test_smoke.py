@@ -155,14 +155,14 @@ def start_flow_checkout(client, token, billing_mode="individual", headcount_tier
     return client.post("/api/flow/checkout", headers=auth(token), json=body)
 
 
-def enable_flow(client, token, billing_mode="company", headcount_tier="51-100", **extra):
+def enable_flow(client, token, billing_mode="individual", headcount_tier="1-50", **extra):
     """Create a checkout, deliver a valid PayU success reply, and return the new status.
 
-    Defaults to the flat company plan with room for test employees; pricing tests
-    pass an explicit per-user plan.
+    Defaults to a 50-seat per-user plan so later test employees still fit; pricing
+    tests pass an explicit plan.
     """
-    if billing_mode == "company" and "company_size" not in extra:
-        extra["company_size"] = 100
+    if billing_mode == "individual" and "company_size" not in extra:
+        extra["company_size"] = 50
     started = start_flow_checkout(client, token, billing_mode, headcount_tier, **extra)
     assert started.status_code == 200, started.get_json()
     checkout = started.get_json()["checkout"]
@@ -803,15 +803,6 @@ def test_flow_checkout_prices_and_activation(client):
     assert status["flow"]["provider"] == "payu"
     assert status["flow"]["payment_ready"] is True
 
-    company = start_flow_checkout(client, ceo["token"], "company", "51-100",
-                                  company_size=60).get_json()["checkout"]
-    assert company["amount_paise"] == 799900
-    assert company["provider"] == "payu"
-    assert company["action"] == "https://test.payu.in/_payment"
-    assert company["params"]["txnid"] == company["txnid"]
-    assert company["params"]["amount"] == "7999.00"
-    assert company["seat_limit"] == 60
-
     individual = start_flow_checkout(client, ceo["token"], "individual", "1-50",
                                      company_size=1).get_json()["checkout"]
     assert individual["amount_paise"] == 14900
@@ -826,15 +817,11 @@ def test_flow_checkout_prices_and_activation(client):
                                 company_size=50).get_json()["checkout"]
     assert fifty["amount_paise"] == 745000
 
-    hundred = start_flow_checkout(client, ceo["token"], "company", "51-100",
-                                  company_size=100).get_json()["checkout"]
-    assert hundred["amount_paise"] == 799900
-    assert hundred["seat_limit"] == 100
-
-    too_big = start_flow_checkout(client, ceo["token"], "company", "51-100",
-                                  company_size=101)
-    assert too_big.status_code == 409
-    assert too_big.get_json()["code"] == "contact_sales"
+    # Whole company is only for workspaces that actually have 51-100 people.
+    company_too_small = start_flow_checkout(client, ceo["token"], "company", "51-100",
+                                            company_size=60)
+    assert company_too_small.status_code == 400
+    assert "51-100 people" in company_too_small.get_json()["error"]
 
     # PayU redirects the browser to its success URL with a signed reply.
     confirmed = deliver_payu(client, individual, path="/api/payu/success")
@@ -1262,21 +1249,19 @@ def test_more_than_hundred_people_must_contact_us(client):
     assert rows["c"] == 0
 
 
-def test_ceo_can_change_the_people_limit_and_is_asked_to_upgrade(client):
+def test_ceo_can_set_any_people_limit_and_flow_only_warns(client):
     ceo = signup(client, "SizeBoss", "sizeboss@capacity.test", company_name="Size Co",
                  company_size=5)
     headers = auth(ceo["token"])
     flow = enable_flow(client, ceo["token"], "individual", "1-50", company_size=5)["flow"]
     assert flow["seat_limit"] == 5
 
-    # Growing past the paid per-user seats asks for a bigger per-user plan.
-    upgrade = client.post("/api/admin/update-company-size", headers=headers,
-                          json={"company_size": 8})
-    assert upgrade.status_code == 402
-    assert upgrade.get_json()["code"] == "flow_upgrade_required"
-    assert upgrade.get_json()["billing_mode"] == "individual"
-    assert upgrade.get_json()["required_tier"] == "1-50"
-    assert upgrade.get_json()["price"] == 8 * 149
+    # The CEO can always raise the limit; Flow pricing is a separate concern.
+    raised = client.post("/api/admin/update-company-size", headers=headers,
+                         json={"company_size": 8})
+    assert raised.status_code == 200, raised.get_json()
+    assert raised.get_json()["seat_limit"] == 8
+    assert raised.get_json()["flow"]["seat_limit"] == 8
 
     started = start_flow_checkout(client, ceo["token"], "individual", "1-50",
                                   company_size=8)
@@ -1286,25 +1271,22 @@ def test_ceo_can_change_the_people_limit_and_is_asked_to_upgrade(client):
     assert deliver_payu(client, checkout).status_code == 200
     assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 8
 
-    # Growing past 50 people requires the flat company plan.
-    company_upgrade = client.post("/api/admin/update-company-size", headers=headers,
-                                  json={"company_size": 60})
-    assert company_upgrade.status_code == 402
-    assert company_upgrade.get_json()["billing_mode"] == "company"
-    assert company_upgrade.get_json()["required_tier"] == "51-100"
-    assert company_upgrade.get_json()["price"] == 7999
+    # Past 50 the limit still saves; Flow recommends the company plan when the
+    # workspace actually reaches 51-100 people.
+    over_fifty = client.post("/api/admin/update-company-size", headers=headers,
+                             json={"company_size": 60})
+    assert over_fifty.status_code == 200, over_fifty.get_json()
+    assert over_fifty.get_json()["seat_limit"] == 60
+    assert over_fifty.get_json()["flow_notice"]["code"] == "flow_upgrade_required"
 
-    started = start_flow_checkout(client, ceo["token"], "company", "51-100",
-                                  company_size=60)
-    assert started.status_code == 200, started.get_json()
-    assert deliver_payu(client, started.get_json()["checkout"]).status_code == 200
-    assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 60
-
-    # Above 100 people the CEO is directed to contact sales.
-    contact = client.post("/api/admin/update-company-size", headers=headers,
-                          json={"company_size": 101})
-    assert contact.status_code == 402
-    assert contact.get_json()["code"] == "contact_sales"
+    # 666 people must save. Flow for >100 is handled by the team, but the limit
+    # itself is never refused.
+    huge = client.post("/api/admin/update-company-size", headers=headers,
+                       json={"company_size": 666})
+    assert huge.status_code == 200, huge.get_json()
+    assert huge.get_json()["seat_limit"] == 666
+    assert huge.get_json()["flow_notice"]["code"] == "contact_sales"
+    assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 666
 
     # A limit below the people already inside is refused.
     small = client.post("/api/admin/update-company-size", headers=headers, json={"company_size": 0})
@@ -1318,7 +1300,7 @@ def test_ceo_can_change_the_people_limit_and_is_asked_to_upgrade(client):
 
 def test_individual_plan_unlocks_only_the_seats_it_pays_for(client):
     ceo = signup(client, "SeatBoss", "seatboss@capacity.test", company_name="Seat Co",
-                 company_size=10)
+                 company_size=1)
     headers = auth(ceo["token"])
     flow = enable_flow(client, ceo["token"], "individual", "1-50", company_size=1)["flow"]
     assert flow["seat_limit"] == 1
@@ -1327,9 +1309,9 @@ def test_individual_plan_unlocks_only_the_seats_it_pays_for(client):
                         company_id=str(ceo["user"]["company_id"]))
     assert full.status_code == 409
 
-    upgrade = client.post("/api/admin/update-company-size", headers=headers, json={"company_size": 3})
-    assert upgrade.status_code == 402
-    assert upgrade.get_json()["billing_mode"] == "individual"
+    raised = client.post("/api/admin/update-company-size", headers=headers,
+                         json={"company_size": 3})
+    assert raised.status_code == 200, raised.get_json()
 
     started = client.post("/api/flow/checkout", headers=headers, json={
         "billing_mode": "individual", "headcount_tier": "1-50", "company_size": 3,
@@ -1669,6 +1651,7 @@ def test_admin_analytics_counts_roles_and_revenue(client):
     revenue_before = before["monetization"]["revenue_paise"]
     flow_before = before["monetization"]["active_flow_workspaces"]
 
+    add_approved_members(company_one, 47, "anafill")
     enable_flow(client, ceo_one["token"], "company", "51-100", company_size=100)
     paid = client.get("/admin/api/analytics").get_json()
     assert paid["monetization"]["has_paid_plan"] is True

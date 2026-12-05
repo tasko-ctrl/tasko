@@ -1104,13 +1104,20 @@ def flow_checkout_amount(conn, company_id, billing_mode, headcount_tier, request
         seats = max(1, used, requested or 0)
         if seats > 50:
             raise ValueError("The per-user plan covers up to 50 people.")
-        return seats * FLOW_PER_SEAT_PRICE * 100, seats, seats
+        # The CEO controls the people limit separately; a Flow purchase must never
+        # shrink the workspace capacity they configured in Settings.
+        plan_limit = max(seats, current_limit)
+        return seats * FLOW_PER_SEAT_PRICE * 100, seats, plan_limit
 
     if billing_mode == "company":
-        # A company plan always covers 51-100 people; selecting it from a smaller
-        # workspace upgrades capacity to 51. The target (not a client label) decides
-        # whether the workspace is too large for self-serve.
-        company_limit = min(max(target, 51), FLOW_SELF_SERVE_MAX_SEATS)
+        if used <= 50:
+            raise ValueError(
+                "The whole-company plan is available for workspaces with 51-100 people."
+            )
+        # A company plan always covers the 51-100 band. Keep the CEO's people
+        # limit untouched even when it is larger than 100; only Flow checkout is
+        # restricted for >100 people.
+        company_limit = max(used, min(max(target, 51), FLOW_SELF_SERVE_MAX_SEATS), current_limit)
         return FLOW_COMPANY_PRICES["51-100"] * 100, count_billable_seats(conn, company_id), company_limit
 
     raise ValueError("Please choose how you want to pay for Flow.")
@@ -2247,11 +2254,13 @@ HTML_TEMPLATE = r"""
         }
 
         /* --- Notification Center --- */
-        .notif-bell { margin-left:auto; position:relative; width:34px; height:34px; padding:0;
+        .notif-bell { margin-left:8px; position:relative; width:34px; height:34px; padding:0;
             display:flex; align-items:center; justify-content:center; border-radius:10px;
             background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color);
             box-shadow:none; transition:transform .2s var(--ease-out-expo), border-color .2s; }
         .notif-bell:hover { transform:translateY(-1px); border-color:var(--accent); }
+        .live-clock { margin-left:auto; font-size:0.72rem; color:var(--subtext);
+            font-variant-numeric:tabular-nums; letter-spacing:0.02em; white-space:nowrap; }
         .notif-bell svg { display:block; }
         .notif-badge { position:absolute; top:-6px; right:-6px; min-width:18px; height:18px;
             padding:0 5px; border-radius:999px; background:var(--accent); color:#fff;
@@ -2605,6 +2614,7 @@ HTML_TEMPLATE = r"""
             <div class="sidebar-brand">
                 <div style="width:8px; height:8px; background:var(--accent); border-radius:50%; box-shadow: 0 0 12px var(--accent); animation: pulseGlow 2s infinite;"></div>
                 <span id="brandCompanyName">Tasko Workspace</span>
+                <span id="liveClock" class="live-clock" title="Local time">--:--</span>
                 <button type="button" id="notifBell" class="notif-bell" onclick="openNotifications()" aria-label="Notifications" title="Notifications">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
@@ -3282,6 +3292,16 @@ HTML_TEMPLATE = r"""
         document.addEventListener("keydown", function(event) {
             if (event.key === "Escape") closeNotifications();
         });
+
+        function updateLiveClock() {
+            const el = document.getElementById("liveClock");
+            if (!el) return;
+            const now = new Date();
+            el.textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+            el.title = now.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+        }
+        updateLiveClock();
+        setInterval(updateLiveClock, 30000);
 
         // Never leave the loading overlay stuck because of a failed request.
         window.addEventListener("unhandledrejection", () => hideLoader());
@@ -4208,9 +4228,8 @@ HTML_TEMPLATE = r"""
             const pricing = flowPricing();
             const overLimit = pricing.requiresContact || pricing.usage > 100;
             const showIndividual = !overLimit && pricing.usage <= 50;
-            const showCompany = !overLimit && pricing.usage <= 100 &&
-                (pricing.usage > 50 || pricing.seatLimit > 50 ||
-                 Number(flowRequestedCompanySize || 0) > 50);
+            const showCompany = !overLimit && pricing.usage <= 100;
+            const companyLocked = showCompany && pricing.usage <= 50;
 
             if (overLimit) {
                 flowBillingMode = "contact";
@@ -4222,7 +4241,7 @@ HTML_TEMPLATE = r"""
                 flowBillingMode = "company";
                 flowHeadcountTier = "51-100";
             }
-            if (flowBillingMode === "company" && !showCompany) {
+            if (flowBillingMode === "company" && companyLocked) {
                 flowBillingMode = "individual";
                 flowHeadcountTier = "1-50";
             }
@@ -4241,14 +4260,14 @@ HTML_TEMPLATE = r"""
                 tiers.push({
                     mode: "company", title: "51-100 people",
                     price: `\u20b9${pricing.companyPrice.toLocaleString("en-IN")}/company/month`,
-                    sub: "One flat monthly price for the whole company",
-                    disabled: false
+                    sub: companyLocked ? "Locked until the workspace has 51 people" : "One flat monthly price for the whole company",
+                    disabled: companyLocked
                 });
             }
             grid.innerHTML = tiers.map(t => `
-                <button type="button" class="flow-tier ${t.mode === flowBillingMode ? "selected" : ""}"
-                    onclick="selectFlowPlan('${t.mode}')">
-                    <b>${t.title}</b>
+                <button type="button" class="flow-tier ${t.mode === flowBillingMode ? "selected" : ""} ${t.disabled ? "disabled" : ""}"
+                    ${t.disabled ? "disabled" : ""} onclick="selectFlowPlan('${t.mode}')">
+                    <b>${t.title}${t.disabled ? " &#128274;" : ""}</b>
                     <small>${t.price}</small>
                     <div style="font-size:0.72em; color:var(--subtext); margin-top:4px; line-height:1.35;">${t.sub}</div>
                 </button>`).join("");
@@ -4292,7 +4311,7 @@ HTML_TEMPLATE = r"""
             const hint = document.getElementById("flowSeatHint");
             if (hint) {
                 hint.textContent = flowBillingMode === "company"
-                    ? `Your company plan covers 51-100 people. The workspace people limit will be set to ${seats}.`
+                    ? "Company plan covers 51-100 people. Your workspace people limit stays as set in Settings."
                     : "";
             }
 
@@ -4305,7 +4324,7 @@ HTML_TEMPLATE = r"""
                     </div>
                     <div style="font-size:0.85em; color:var(--subtext); max-width:340px;">
                         ${flowBillingMode === "company"
-                            ? `Flat company price for 51-100 people. Your people limit will be <b>${seats}</b>.`
+                            ? `Flat company price for 51-100 people.`
                             : `&#8377;${pricing.perSeat} x ${seats} ${seats === 1 ? "person" : "people"} (CEO included).`}
                     </div>`;
             }
@@ -4328,9 +4347,7 @@ HTML_TEMPLATE = r"""
         window.selectFlowPlan = function(mode) {
             const pricing = flowPricing();
             const overLimit = pricing.requiresContact || pricing.usage > 100;
-            const canCompany = !overLimit && pricing.usage <= 100 &&
-                (pricing.usage > 50 || pricing.seatLimit > 50 ||
-                 Number(flowRequestedCompanySize || 0) > 50);
+            const canCompany = !overLimit && pricing.usage > 50 && pricing.usage <= 100;
             if (mode === "contact") {
                 if (!overLimit) return;
                 flowBillingMode = "contact";
@@ -4342,7 +4359,7 @@ HTML_TEMPLATE = r"""
                 if (!canCompany) return;
                 flowBillingMode = "company";
                 flowHeadcountTier = "51-100";
-                flowRequestedCompanySize = Math.max(51, Number((currentFlow || {}).seat_limit || 0));
+                flowRequestedCompanySize = Math.max(51, pricing.usage, Number((currentFlow || {}).seat_limit || 0));
             } else {
                 if (pricing.usage > 50) return;
                 flowBillingMode = "individual";
@@ -4961,6 +4978,9 @@ HTML_TEMPLATE = r"""
                     applyFlowUI();
                     lastDataSignature = "";
                     showToast("People limit updated.");
+                    if (result.flow_notice && result.flow_notice.message) {
+                        showToast(result.flow_notice.message, "info");
+                    }
                 } else if (result.code === "contact_sales") {
                     flowBillingMode = "contact";
                     flowHeadcountTier = "100+";
@@ -6100,7 +6120,8 @@ def terms_page():
                 "Per-user billing is &#8377;149 per person per month, including the CEO, for workspaces with up to "
                 "50 people. Whole-company billing is &#8377;7,999 per month for workspaces with 51-100 people. "
                 "Workspaces with more than 100 people are set up with our team.",
-                "The number of people you pay for is also your workspace's people limit.",
+                "The number of people you pay for is separate from the workspace's people limit, "
+                "which the CEO can set in Settings.",
                 "Payments are processed by PayU India. By paying you also agree to PayU's terms. Tasko activates "
                 "Flow only after PayU confirms a successful payment of the amount calculated on our server.",
             ]),
@@ -7991,11 +8012,11 @@ def update_company():
 @app.route("/api/admin/update-company-size", methods=["POST"])
 @require_auth
 def update_company_size():
-    """The CEO can change the workspace's people limit at any time.
+    """The CEO can set any workspace people limit.
 
-    A per-user Flow plan covers up to 50 people; growing past that requires the
-    flat 51-100 plan. Above 100 people self-serve checkout is closed and the CEO
-    is directed to the team instead.
+    The limit is always saved. Flow pricing is separate: >100 people means Flow
+    is handled by the team, and a per-user plan growing past 50 is pointed at the
+    company plan, but neither blocks the CEO from saving the limit.
     """
     admin = request.current_user
     if admin["role"] != "CEO":
@@ -8006,6 +8027,7 @@ def update_company_size():
         return jsonify({"error": f"Enter a people limit between 1 and {FLOW_MAX_COMPANY_SIZE}."}), 400
 
     company_id = str(admin["company_id"])
+    flow_notice = None
     with get_db() as conn:
         used = workspace_seat_usage(conn, company_id)
         if size < used:
@@ -8016,34 +8038,21 @@ def update_company_size():
             }), 400
 
         flow = flow_plan_status(conn, company_id)
-        if flow["active"]:
-            if size > FLOW_SELF_SERVE_MAX_SEATS:
-                return jsonify({
-                    "error": FLOW_CONTACT_MESSAGE,
-                    "code": "contact_sales",
-                    "contact_email": FLOW_CONTACT_EMAIL,
-                    "company_size": size,
-                }), 402
-            if flow["billing_mode"] == "individual" and size > 50:
-                return jsonify({
-                    "error": f"Your per-user plan covers up to 50 people. "
-                             f"Choose the 51-100 company plan for {size} people.",
-                    "code": "flow_upgrade_required",
-                    "billing_mode": "company",
-                    "required_tier": "51-100",
-                    "price": FLOW_COMPANY_PRICES["51-100"],
-                    "company_size": size,
-                }), 402
-            if flow["billing_mode"] == "individual" and size > flow["seat_limit"]:
-                return jsonify({
-                    "error": f"Your per-user plan covers {flow['seat_limit']} people. "
-                             f"Upgrade to cover {size}.",
-                    "code": "flow_upgrade_required",
-                    "billing_mode": "individual",
-                    "required_tier": "1-50",
-                    "price": size * FLOW_PER_SEAT_PRICE,
-                    "company_size": size,
-                }), 402
+        if size > FLOW_SELF_SERVE_MAX_SEATS:
+            flow_notice = {
+                "code": "contact_sales",
+                "message": FLOW_CONTACT_MESSAGE,
+                "contact_email": FLOW_CONTACT_EMAIL,
+            }
+        elif flow["active"] and flow["billing_mode"] == "individual" and size > 50:
+            flow_notice = {
+                "code": "flow_upgrade_required",
+                "billing_mode": "company",
+                "required_tier": "51-100",
+                "price": FLOW_COMPANY_PRICES["51-100"],
+                "message": "People limit saved. Flow for 51-100 people uses the "
+                           "Rs 7,999 company plan; you can switch when you reach 51 people.",
+            }
 
         conn.execute(
             "UPDATE workspace_plans SET seat_limit = ?, updated_at = ? WHERE company_id = ?",
@@ -8051,7 +8060,12 @@ def update_company_size():
         )
         log_history(conn, company_id, f"People limit changed to {size} by CEO {admin['name']}")
         flow = flow_plan_status(conn, company_id)
-    return jsonify({"success": True, "flow": flow, "seat_limit": size})
+    return jsonify({
+        "success": True,
+        "flow": flow,
+        "seat_limit": size,
+        "flow_notice": flow_notice,
+    })
 
 
 # ---------------------------------------------------------------------------

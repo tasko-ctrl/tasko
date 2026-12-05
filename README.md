@@ -54,15 +54,13 @@ Flow is bought by the CEO from the **Flow** page. Pricing:
 | 51-100 people | ₹7,999 / company / month (flat) |
 | More than 100 people | Contact us — self-serve checkout is disabled |
 
-The number of people you pay for is also the workspace's **people limit**. Per-user
-plans cover at most 50 people; a workspace with 51-100 people must use the ₹7,999
-company plan. A workspace with more than 100 people cannot start a PayU checkout and is
-directed to contact support. Picking a seat count below the people already in the
-workspace is refused, so nobody can underpay. The CEO is asked how many people the
-company has when creating the workspace (employees are never asked). The limit is
-editable in **Settings**, and increasing it past the paid plan opens the matching Flow
-upgrade. New employees see "This workspace is full... Ask your CEO to increase the people
-limit" once every seat is taken.
+The workspace's **people limit** is set separately by the CEO in Settings and can be any
+value; Flow only affects billing and features. Per-user plans cover at most 50 actual
+people; a workspace with 51-100 people must use the ₹7,999 company plan. A workspace
+with more than 100 people cannot start a PayU checkout and is directed to contact
+support. The CEO is asked how many people the company has when creating the workspace
+(employees are never asked). New employees see "This workspace is full... Ask your CEO to
+increase the people limit" once every seat is taken.
 
 A confirmed plan runs for 30 days. Employees can press **Request CEO to pay for Flow**;
 the request appears on the CEO's Flow page and is closed automatically when Flow is bought.
