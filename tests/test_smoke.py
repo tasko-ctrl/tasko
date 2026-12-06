@@ -51,7 +51,7 @@ SENT_RESET = {}  # password-reset codes
 @pytest.fixture(autouse=True)
 def fake_email(monkeypatch):
     SENT.clear()
-    Tasko._rate_hits.clear()  # the sign-up rate limit would otherwise trip after ~15 sign-ups
+    Tasko.clear_rate_limits()  # the sign-up rate limit would otherwise trip after ~15 sign-ups
     monkeypatch.setattr(Tasko, "EMAIL_ENABLED", True)
 
     def fake_send(email, code):
@@ -98,7 +98,7 @@ def auth(token):
 
 
 def unlock_admin(client):
-    response = client.get(f"/admin/unlock?token={Tasko.ADMIN_DEVICE_SECRET}")
+    response = client.post("/admin/unlock", data={"token": Tasko.ADMIN_DEVICE_SECRET})
     assert response.status_code == 302, response.data
     return response
 
@@ -293,6 +293,28 @@ def test_history_pagination_and_csv_export(client):
     assert exported.status_code == 200
     assert exported.mimetype == "text/csv"
     assert "Time,Action" in exported.get_data(as_text=True)
+
+
+def test_http_only_cookie_session_and_logout(client):
+    ceo = signup(client, "Cookie", "cookie@flow.test", company_name="Cookie Co")
+    login = client.post("/api/login", json={
+        "email": "cookie@flow.test",
+        "password": "correct-horse-battery",
+        "company_id": str(ceo["user"]["company_id"]),
+    })
+    assert login.status_code == 200
+    cookie_header = login.headers.get("Set-Cookie", "")
+    assert Tasko.SESSION_COOKIE_NAME in cookie_header
+    assert "HttpOnly" in cookie_header
+    assert "SameSite=Lax" in cookie_header
+    cookie = client.get_cookie(Tasko.SESSION_COOKIE_NAME)
+    assert cookie is not None
+
+    fresh = Tasko.app.test_client()
+    fresh.set_cookie(Tasko.SESSION_COOKIE_NAME, cookie.value)
+    assert fresh.get("/api/data").status_code == 200
+    assert fresh.post("/api/logout").status_code == 200
+    assert fresh.get("/api/data").status_code == 401
 
 
 def test_data_supports_etag_revalidation(client):
@@ -1576,7 +1598,7 @@ def test_daily_ai_allowance_is_enforced_and_failures_are_refunded(client, monkey
     first = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json=body)
     assert first.status_code == 200 and first.get_json()["status"] == "Failed"
     # ...and the one after that hits the daily limit.
-    Tasko._rate_hits.clear()
+    Tasko.clear_rate_limits()
     second = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json=body)
     assert second.status_code == 429 and "AI proof checks" in second.get_json()["error"]
 
@@ -1644,7 +1666,7 @@ def test_forgot_password_cooldown_lockout_and_kicked_users(client):
 def test_admin_console_is_hidden_without_the_pc_cookie(client):
     for path in ("/admin", "/admin/analytics", "/admin/commands", "/admin/api/analytics"):
         assert client.get(path).status_code == 404, path
-    assert client.get("/admin/unlock?token=definitely-wrong").status_code == 404
+    assert client.post("/admin/unlock", data={"token": "definitely-wrong"}).status_code == 404
     assert client.get("/admin/analytics").status_code == 404
     # Method probes must not reveal the admin routes either.
     assert client.get("/admin/commands/send").status_code == 404
@@ -1652,8 +1674,8 @@ def test_admin_console_is_hidden_without_the_pc_cookie(client):
 
 
 def test_admin_unlock_rejects_non_ascii_or_wrong_tokens(client):
-    assert client.get("/admin/unlock?token=%C3%A9").status_code == 404
-    assert client.get("/admin/unlock?token=wrong").status_code == 404
+    assert client.post("/admin/unlock", data={"token": "%C3%A9"}).status_code == 404
+    assert client.post("/admin/unlock", data={"token": "wrong"}).status_code == 404
     assert client.get("/admin/analytics").status_code == 404
 
 
@@ -1676,17 +1698,17 @@ def test_health_check_and_admin_backup(client):
 
 
 def test_admin_unlock_rate_limit_counts_bad_tokens():
-    Tasko._rate_hits.pop(("admin_unlock", "10.9.9.9"), None)
+    Tasko.clear_rate_limits()
     bad = Tasko.app.test_client()
     for _ in range(20):
-        response = bad.get("/admin/unlock?token=wrong",
-                           environ_base={"REMOTE_ADDR": "10.9.9.9"})
+        response = bad.post("/admin/unlock", data={"token": "wrong"},
+                            environ_base={"REMOTE_ADDR": "10.9.9.9"})
         assert response.status_code == 404
     # The 21st request is rejected by the limiter, even with the correct secret.
-    locked = bad.get(f"/admin/unlock?token={Tasko.ADMIN_DEVICE_SECRET}",
-                     environ_base={"REMOTE_ADDR": "10.9.9.9"})
+    locked = bad.post("/admin/unlock", data={"token": Tasko.ADMIN_DEVICE_SECRET},
+                      environ_base={"REMOTE_ADDR": "10.9.9.9"})
     assert locked.status_code == 404
-    Tasko._rate_hits.pop(("admin_unlock", "10.9.9.9"), None)
+    Tasko.clear_rate_limits()
 
 
 def test_admin_unlock_without_token_shows_a_form(client):
@@ -1718,8 +1740,8 @@ def test_admin_unlock_sets_a_long_lived_pc_cookie_and_can_be_locked(client):
 
 
 def test_admin_cookie_is_secure_over_https_and_dies_with_the_secret(client, monkeypatch):
-    unlock = client.get(
-        f"/admin/unlock?token={Tasko.ADMIN_DEVICE_SECRET}",
+    unlock = client.post(
+        "/admin/unlock", data={"token": Tasko.ADMIN_DEVICE_SECRET},
         base_url="https://taskoworkspace.test"
     )
     assert unlock.status_code == 302
@@ -1735,7 +1757,7 @@ def test_admin_cookie_is_secure_over_https_and_dies_with_the_secret(client, monk
 
 def test_admin_is_disabled_when_the_secret_is_missing(client, monkeypatch):
     monkeypatch.setattr(Tasko, "ADMIN_DEVICE_SECRET", "")
-    assert client.get("/admin/unlock?token=anything").status_code == 404
+    assert client.post("/admin/unlock", data={"token": "anything"}).status_code == 404
     client.set_cookie(Tasko.ADMIN_COOKIE_NAME, "forged-cookie")
     assert client.get("/admin/analytics").status_code == 404
     assert client.get("/admin/api/analytics").status_code == 404
@@ -1940,9 +1962,9 @@ def test_notification_read_state_is_per_user(client):
     assert client.get("/api/notifications/count", headers=employee_headers).get_json()["unread_count"] == 0
     assert client.get("/api/notifications/count", headers=ceo_headers).get_json()["unread_count"] == ceo_before + 2
 
-    # Notification APIs require a valid session.
-    assert client.get("/api/notifications").status_code == 401
-    assert client.get("/api/notifications/count").status_code == 401
+    # Notification APIs require a valid session (the shared client now has a cookie).
+    assert Tasko.app.test_client().get("/api/notifications").status_code == 401
+    assert Tasko.app.test_client().get("/api/notifications/count").status_code == 401
 
 
 def test_last_seen_updates_but_is_throttled(client):

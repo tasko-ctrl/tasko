@@ -114,7 +114,9 @@ Set `ADMIN_DEVICE_SECRET` to a long random string in Railway (leaving it empty d
 the whole area). On the one admin PC, open:
 
 ```
-https://<your-domain>/admin/unlock?token=<ADMIN_DEVICE_SECRET>
+https://<your-domain>/admin/unlock
+
+Paste `<ADMIN_DEVICE_SECRET>` into the form and submit. The secret is accepted only in a POST body, so it never appears in a URL or server access log.
 ```
 
 This sets a signed, HttpOnly, SameSite=Strict cookie for 365 days (Secure on HTTPS).
@@ -172,9 +174,16 @@ Environment variables are documented in `.env.example`. Do not commit `.env`.
 | `$DATA_DIR/tasko.db` | users, teams, tasks, routines, chat, history, Flow plans/requests/checkouts |
 | `$DATA_DIR/secret.key` | auto-generated JWT signing key (if `SECRET_KEY` is unset) |
 | `$DATA_DIR/proofs/` | proof images kept for human review |
+| `$DATA_DIR/backups/` | last 7 atomic SQLite backups (created every 6h) |
 
-Back up the whole `DATA_DIR` volume. SQLite runs in WAL mode; copy the `.db`,
-`-wal` and `-shm` files together (or stop the service first).
+The browser uses an HttpOnly, SameSite=Lax session cookie. Bearer tokens are still
+accepted for API clients and tests; the browser no longer stores a token in
+`localStorage`. Set `BACKUP_UPLOAD_URL` (plus optional method/token) to copy each
+new backup offsite, e.g. to an S3 presigned PUT URL. `/admin/backup` downloads the
+newest local backup from an authorized admin PC.
+
+Back up the whole `DATA_DIR` volume. SQLite runs in WAL mode; use the built-in
+backup routine rather than copying a live `.db` by hand.
 
 ## Main API
 
@@ -182,6 +191,9 @@ Back up the whole `DATA_DIR` volume. SQLite runs in WAL mode; copy the `.db`,
 | --- | --- | --- |
 | POST | `/api/signup` | start a sign-up and e-mail a 6-digit code (no account yet) |
 | POST | `/api/email/verify` | check the code, create the account, return the login token |
+| POST | `/api/logout` | clear the HttpOnly session cookie |
+| GET | `/api/history` | paginated workspace audit log (`before`, `limit`) |
+| GET | `/api/history/export` | download the complete audit log as CSV |
 | POST | `/api/email/resend` | send a new code (60 s cooldown, 5 per hour per address) |
 | POST | `/api/login` | email + password + Workspace ID (also resumes an unfinished verification) |
 | POST | `/api/password/forgot` | e-mail a reset code (same answer whether or not the account exists) |
@@ -206,7 +218,7 @@ Back up the whole `DATA_DIR` volume. SQLite runs in WAL mode; copy the `.db`,
 | POST | `/api/payu/webhook` | PayU dashboard webhook (same verification, idempotent) |
 | GET | `/api/notifications`, `/api/notifications/count` | global broadcasts + unread count for the signed-in user |
 | POST | `/api/notifications/read`, `/api/notifications/read-all` | per-user read state |
-| GET/POST | `/admin/unlock?token=…`, `/admin/lock` | authorize/revoke this admin PC |
+| GET form/POST | `/admin/unlock`, `/admin/lock` | authorize/revoke this admin PC |
 | GET | `/admin/analytics`, `/admin/api/analytics` | PC-locked metrics (404 without the device cookie) |
 | GET/POST | `/admin/commands`, `/admin/commands/send`, `/admin/commands/recall` | PC-locked broadcasts |
 | GET/POST | `/api/phone/*` | Twilio Verify flow (admin endpoints require approval) |

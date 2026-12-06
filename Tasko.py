@@ -13,6 +13,8 @@ import secrets
 import shutil
 import sqlite3
 import threading
+import urllib.error
+import urllib.request
 import time
 from collections import defaultdict, deque
 from contextlib import contextmanager
@@ -114,6 +116,8 @@ if (len(ADMIN_DEVICE_SECRET) >= 2
     # Tolerate a value pasted into Railway with surrounding quotes.
     ADMIN_DEVICE_SECRET = ADMIN_DEVICE_SECRET[1:-1].strip()
 ADMIN_COOKIE_NAME = "tasko_admin_device"
+SESSION_COOKIE_NAME = "tasko_session"
+SESSION_COOKIE_MAX_AGE = 7 * 24 * 60 * 60
 ADMIN_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
 # Signed with SECRET_KEY, so rotating SECRET_KEY invalidates every admin PC.
 _admin_device_serializer = URLSafeTimedSerializer(SECRET_KEY, salt="tasko-admin-device-v1")
@@ -319,6 +323,10 @@ AI_GLOBAL_DAILY_LIMIT = _int_env("AI_GLOBAL_DAILY_LIMIT", 2000)  # whole app
 class TaskProofEvaluation(BaseModel):
     passed: bool = Field(description="True if the image genuinely fulfills the task requirements, False otherwise.")
     reason: str = Field(description="A concise professional explanation for why the proof passed or failed.")
+    confidence: float = Field(default=0.0, ge=0, le=1,
+                              description="Confidence from 0 to 1 that the verdict is correct.")
+    needs_review: bool = Field(default=False,
+                               description="True if a human should review the proof because it is ambiguous.")
 
 
 # ---------------------------------------------------------------------------
@@ -401,6 +409,8 @@ def init_db():
                 priority TEXT DEFAULT 'Medium',
                 status TEXT DEFAULT 'Pending',
                 ai_comment TEXT DEFAULT '',
+                ai_confidence REAL DEFAULT 0,
+                ai_needs_review INTEGER DEFAULT 0,
                 proof_path TEXT DEFAULT '',
                 created_at TEXT DEFAULT '',
                 completed_at TEXT DEFAULT '',
@@ -591,6 +601,8 @@ def init_db():
             ("proof_path", "proof_path TEXT DEFAULT ''"),
             ("created_at", "created_at TEXT DEFAULT ''"),
             ("completed_at", "completed_at TEXT DEFAULT ''"),
+            ("ai_confidence", "ai_confidence REAL DEFAULT 0"),
+            ("ai_needs_review", "ai_needs_review INTEGER DEFAULT 0"),
         ):
             existing_cols = [r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
             if column not in existing_cols:
@@ -678,7 +690,33 @@ init_db()
 # Local rolling backups
 # ---------------------------------------------------------------------------
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
+BACKUP_UPLOAD_URL = (os.environ.get("BACKUP_UPLOAD_URL") or "").strip()
+BACKUP_UPLOAD_TOKEN = (os.environ.get("BACKUP_UPLOAD_TOKEN") or "").strip()
+BACKUP_UPLOAD_METHOD = (os.environ.get("BACKUP_UPLOAD_METHOD") or "PUT").strip().upper()
 _backup_lock = threading.Lock()
+
+
+def _upload_backup(path):
+    """Optional offsite copy: PUT/POST the backup to a presigned URL or endpoint."""
+    if not BACKUP_UPLOAD_URL:
+        return False
+    try:
+        with open(path, "rb") as f:
+            payload = f.read()
+        req = urllib.request.Request(BACKUP_UPLOAD_URL, data=payload,
+                                     method=BACKUP_UPLOAD_METHOD)
+        req.add_header("Content-Type", "application/octet-stream")
+        req.add_header("X-Backup-Filename", os.path.basename(path))
+        if BACKUP_UPLOAD_TOKEN:
+            req.add_header("Authorization", f"Bearer {BACKUP_UPLOAD_TOKEN}")
+        with urllib.request.urlopen(req, timeout=30) as response:
+            if 200 <= response.status < 300:
+                app.logger.info("Offsite backup uploaded: %s", os.path.basename(path))
+                return True
+            app.logger.warning("Offsite backup upload returned HTTP %s", response.status)
+    except Exception:
+        app.logger.exception("Offsite backup upload failed")
+    return False
 
 
 def create_db_backup(force=False):
@@ -713,6 +751,7 @@ def create_db_backup(force=False):
             except OSError:
                 pass
             return None
+        _upload_backup(target)
         backups = sorted(
             (os.path.join(BACKUP_DIR, name) for name in os.listdir(BACKUP_DIR)
              if name.startswith("tasko-") and name.endswith(".db")),
@@ -1387,14 +1426,27 @@ def assignee_exists(conn, company_id, name):
 
 
 # ---------------------------------------------------------------------------
-# Simple rate limiter (blocks password guessing / spam). Kept in memory, per worker.
+# Rate limiter (blocks password guessing / spam) shared by all workers in SQLite.
+# Falls back to per-process memory only if the rate-limit DB is unavailable.
 # ---------------------------------------------------------------------------
 _rate_lock = threading.Lock()
 _rate_hits = defaultdict(deque)
+RATE_DB_PATH = os.path.join(DATA_DIR, "rate_limits.db")
 
 
-def is_rate_limited(bucket, key, limit, window_seconds):
-    now = time.time()
+def _rate_db_connect():
+    conn = sqlite3.connect(RATE_DB_PATH, timeout=10)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS rate_hits ("
+        "bucket TEXT NOT NULL, key TEXT NOT NULL, ts REAL NOT NULL)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_rate_hits_lookup ON rate_hits (bucket, key, ts)"
+    )
+    return conn
+
+
+def _memory_rate_limited(bucket, key, limit, window_seconds, now):
     with _rate_lock:
         hits = _rate_hits[(bucket, key)]
         while hits and now - hits[0] > window_seconds:
@@ -1402,10 +1454,57 @@ def is_rate_limited(bucket, key, limit, window_seconds):
         if len(hits) >= limit:
             return True
         hits.append(now)
-        if len(_rate_hits) > 20000:  # clean out stale entries so memory can't grow forever
-            for k in [k for k, v in _rate_hits.items() if not v or now - v[-1] > 3600]:
-                _rate_hits.pop(k, None)
+        if len(_rate_hits) > 20000:
+            for stale_key in [k for k, v in _rate_hits.items() if not v or now - v[-1] > 3600]:
+                _rate_hits.pop(stale_key, None)
     return False
+
+
+def clear_rate_limits():
+    """Test/ops helper: clear both the shared table and the in-memory fallback."""
+    _rate_hits.clear()
+    try:
+        conn = sqlite3.connect(RATE_DB_PATH, timeout=10)
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS rate_hits ("
+                         "bucket TEXT NOT NULL, key TEXT NOT NULL, ts REAL NOT NULL)")
+            conn.execute("DELETE FROM rate_hits")
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+
+
+def is_rate_limited(bucket, key, limit, window_seconds):
+    now = time.time()
+    try:
+        conn = _rate_db_connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "DELETE FROM rate_hits WHERE bucket = ? AND key = ? AND ts < ?",
+                (bucket, key, now - window_seconds)
+            )
+            count = conn.execute(
+                "SELECT COUNT(*) FROM rate_hits WHERE bucket = ? AND key = ?",
+                (bucket, key)
+            ).fetchone()[0]
+            if count >= limit:
+                conn.commit()
+                return True
+            conn.execute(
+                "INSERT INTO rate_hits (bucket, key, ts) VALUES (?, ?, ?)",
+                (bucket, key, now)
+            )
+            # Keep the shared table from growing forever; cheap and indexed.
+            conn.execute("DELETE FROM rate_hits WHERE ts < ?", (now - 86400,))
+            conn.commit()
+            return False
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return _memory_rate_limited(bucket, key, limit, window_seconds, now)
 
 
 def rate_limit(bucket, limit, window_seconds):
@@ -1435,13 +1534,30 @@ def create_token(user_dict):
     return jwt.encode(payload, SECRET_KEY, algorithm="HS256")
 
 
+def set_session_cookie(response, user_dict):
+    """HttpOnly browser session. Bearer tokens remain supported for API clients/tests."""
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        create_token(user_dict),
+        max_age=SESSION_COOKIE_MAX_AGE,
+        httponly=True,
+        secure=request.is_secure,
+        samesite="Lax",
+        path="/",
+    )
+    return response
+
+
 def require_auth(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         auth_header = request.headers.get("Authorization", "")
-        if not auth_header.startswith("Bearer "):
+        if auth_header.startswith("Bearer "):
+            token = auth_header.split(" ", 1)[1].strip()
+        else:
+            token = (request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
+        if not token:
             return jsonify({"error": "Missing or invalid authorization token."}), 401
-        token = auth_header.split(" ", 1)[1].strip()
         try:
             payload = jwt.decode(token, SECRET_KEY, algorithms=["HS256"], options={"require": ["exp"]})
         except jwt.ExpiredSignatureError:
@@ -2363,6 +2479,11 @@ HTML_TEMPLATE = r"""
             .nav-item:hover, .nav-item.active { transform: none; }
             .nav-item::after { display: none; }
             .sidebar > div:last-child { margin-top: 0; border-top: none; padding-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+            .sidebar-footer { align-items: center; flex-wrap: nowrap !important; }
+            .sidebar-user { min-width: 0; flex: 1; }
+            .sidebar-user #sidebarUserStance { margin-bottom: 0; }
+            .sidebar-footer .sidebar-extra { display: none; }
+            .sidebar-footer .sidebar-logout { width: auto !important; margin: 0; padding: 7px 12px; }
             .main-content { padding: 20px; overflow: visible; }
             .card { padding: 20px; }
             .kanban-grid { grid-template-columns: 1fr; }
@@ -2861,14 +2982,16 @@ HTML_TEMPLATE = r"""
                 <button type="button" class="nav-item" onclick="switchSection('settingsSection', this)">Settings</button>
             </div>
 
-            <div style="border-top:1px solid var(--border-color); padding-top:16px; margin-top:auto;">
-                <div style="font-size:0.85em; color:var(--text-color); font-weight:600;" id="sidebarUserName">User</div>
-                <div style="font-size:0.75em; color:var(--subtext); margin-bottom:4px;" id="sidebarUserRole">Role</div>
-                <div style="font-size:0.75em; color:var(--accent); margin-bottom:14px;" id="sidebarUserStance">Stance</div>
-                <button type="button" onclick="toggleFeedbackModal()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); padding:8px; font-size:0.8em; margin-bottom:8px; box-shadow:none;">Send Feedback</button>
-                <a class="quick-link" href="/documentation" target="_blank" rel="noopener">Documentation</a>
-                <button type="button" onclick="toggleCommandPalette()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--subtext); padding:8px; font-size:0.8em; margin-bottom:8px; box-shadow:none;">Command Palette (⌘K)</button>
-                <button type="button" onclick="window.logout()" style="background:rgba(220,38,38,0.12); color:#f87171; border:1px solid rgba(220,38,38,0.25); padding:8px; font-size:0.85em; box-shadow:none;">Logout</button>
+            <div class="sidebar-footer" style="border-top:1px solid var(--border-color); padding-top:16px; margin-top:auto;">
+                <div class="sidebar-user">
+                    <div style="font-size:0.85em; color:var(--text-color); font-weight:600;" id="sidebarUserName">User</div>
+                    <div style="font-size:0.75em; color:var(--subtext); margin-bottom:4px;" id="sidebarUserRole">Role</div>
+                    <div style="font-size:0.75em; color:var(--accent); margin-bottom:14px;" id="sidebarUserStance">Stance</div>
+                </div>
+                <button type="button" class="sidebar-extra" onclick="toggleFeedbackModal()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); padding:8px; font-size:0.8em; margin-bottom:8px; box-shadow:none;">Send Feedback</button>
+                <a class="quick-link sidebar-extra" href="/documentation" target="_blank" rel="noopener">Documentation</a>
+                <button type="button" class="sidebar-extra" onclick="toggleCommandPalette()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--subtext); padding:8px; font-size:0.8em; margin-bottom:8px; box-shadow:none;">Command Palette (⌘K)</button>
+                <button type="button" class="sidebar-logout" onclick="window.logout()" style="background:rgba(220,38,38,0.12); color:#f87171; border:1px solid rgba(220,38,38,0.25); padding:8px; font-size:0.85em; box-shadow:none;">Logout</button>
             </div>
         </div>
 
@@ -3284,7 +3407,8 @@ HTML_TEMPLATE = r"""
         }
 
         let currentUser = safeParseJSON(localStorage.getItem("tasko_user"), null);
-        let authToken = localStorage.getItem("tasko_token") || null;
+        let authToken = "cookie";  // HttpOnly session cookie; no token is stored in JS
+        try { localStorage.removeItem("tasko_token"); } catch (err) {}
         let currentTheme = localStorage.getItem("tasko_theme") || "dark";
         const VALID_REFRESH_RATES = ["3", "10", "30"];
         let savedRefreshRate = VALID_REFRESH_RATES.includes(localStorage.getItem("tasko_refresh_rate"))
@@ -3374,7 +3498,7 @@ HTML_TEMPLATE = r"""
 
         async function apiFetch(url, options = {}) {
             options.headers = options.headers || {};
-            if (authToken) {
+            if (authToken && authToken !== "cookie") {
                 options.headers["Authorization"] = `Bearer ${authToken}`;
             }
             const res = await fetch(url, options);
@@ -4052,9 +4176,9 @@ HTML_TEMPLATE = r"""
                     savePendingVerify();
                     clearInterval(verifyResendTimer);
                     currentUser = result.user;
-                    authToken = result.token;
+                    authToken = "cookie";
                     localStorage.setItem("tasko_user", JSON.stringify(currentUser));
-                    localStorage.setItem("tasko_token", authToken);
+                    localStorage.removeItem("tasko_token");
                     document.getElementById("verifyEmailPanel").classList.add("hidden");
                     showToast("Email verified. Welcome to Tasko!");
                     checkLoginState();
@@ -4173,9 +4297,9 @@ HTML_TEMPLATE = r"""
                     document.getElementById("resetNewPassword").value = "";
                     document.getElementById("resetPanel").classList.add("hidden");
                     currentUser = result.user;
-                    authToken = result.token;
+                    authToken = "cookie";
                     localStorage.setItem("tasko_user", JSON.stringify(currentUser));
-                    localStorage.setItem("tasko_token", authToken);
+                    localStorage.removeItem("tasko_token");
                     showToast("Password changed. You're signed in.");
                     checkLoginState();
                 } else {
@@ -4363,9 +4487,9 @@ HTML_TEMPLATE = r"""
                     beginEmailVerification(result);
                 } else if (res.ok) {
                     currentUser = result.user;
-                    authToken = result.token;
+                    authToken = "cookie";
                     localStorage.setItem("tasko_user", JSON.stringify(currentUser));
-                    localStorage.setItem("tasko_token", authToken);
+                    localStorage.removeItem("tasko_token");
                     showToast("Account created successfully!");
                     checkLoginState();
                 } else {
@@ -4401,9 +4525,9 @@ HTML_TEMPLATE = r"""
                     beginEmailVerification(result);
                 } else if (res.ok) {
                     currentUser = result.user;
-                    authToken = result.token;
+                    authToken = "cookie";
                     localStorage.setItem("tasko_user", JSON.stringify(currentUser));
-                    localStorage.setItem("tasko_token", authToken);
+                    localStorage.removeItem("tasko_token");
                     showToast("Logged in successfully!");
                     checkLoginState();
                 } else {
@@ -4417,6 +4541,9 @@ HTML_TEMPLATE = r"""
         };
 
         window.logout = function() {
+            try {
+                fetch("/api/logout", { method: "POST", credentials: "same-origin", keepalive: true });
+            } catch (err) {}
             currentUser = null;
             historyTopId = null;
             historyOldestId = null;
@@ -6163,7 +6290,7 @@ HTML_TEMPLATE = r"""
                             </div>
                             <div>${statusBadge}${overdueBadge}</div>
                         </div>
-                        ${t.ai_comment ? `<div style="margin-top:12px; font-size:0.85em; color:var(--subtext); background:var(--card-bg); padding:12px; border-radius:10px; border: 1px solid var(--border-color);"><strong>AI Feedback:</strong> ${escapeHtml(t.ai_comment)}</div>` : ""}
+                        ${t.ai_comment ? `<div style="margin-top:12px; font-size:0.85em; color:var(--subtext); background:var(--card-bg); padding:12px; border-radius:10px; border: 1px solid var(--border-color);"><strong>AI Feedback:</strong> ${escapeHtml(t.ai_comment)}${t.ai_needs_review ? ' <span class="badge-pending" style="margin-left:6px;">Needs review</span>' : ''}</div>` : ""}
                         ${actionHtml}
                         ${manageHtml}
                     </div>
@@ -7021,12 +7148,14 @@ def render_admin_unlock_form():
 
 @app.route("/admin/unlock", methods=["GET", "POST"], strict_slashes=False)
 def admin_unlock():
-    """One-time device authorization. A wrong token is always a 404."""
+    """One-time device authorization. The token is accepted only in a POST body."""
+    if request.method == "GET":
+        return render_admin_unlock_form()
     if not ADMIN_DEVICE_SECRET:
         app.logger.warning("Admin unlock attempted but ADMIN_DEVICE_SECRET is empty")
         abort(404)
 
-    token = str(request.values.get("token", "") or "").strip()
+    token = str(request.form.get("token", "") or "").strip()
     if (len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"')):
         token = token[1:-1].strip()
     if not token:
@@ -7740,7 +7869,10 @@ def email_verify():
             conn.execute("DELETE FROM pending_signups WHERE email = ?", (email,))
             user_row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
             user_dict = serialize_user(user_row)
-            return jsonify({"success": True, "user": user_dict, "token": create_token(user_dict)})
+            return set_session_cookie(
+                jsonify({"success": True, "user": user_dict, "token": create_token(user_dict)}),
+                user_dict
+            )
     except sqlite3.IntegrityError:
         return jsonify({"error": "Email already registered. Please sign in instead."}), 409
 
@@ -7903,7 +8035,10 @@ def password_reset():
         log_history(conn, user["company_id"], f"{user['name']} reset their password")
         fresh = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
         user_dict = serialize_user(fresh)
-        return jsonify({"success": True, "user": user_dict, "token": create_token(user_dict)})
+        return set_session_cookie(
+            jsonify({"success": True, "user": user_dict, "token": create_token(user_dict)}),
+            user_dict
+        )
 
 
 # Used so a wrong email takes about as long as a wrong password (prevents guessing which emails exist).
@@ -7965,12 +8100,24 @@ def login():
             return jsonify({"error": "You were removed from this workspace. Sign up again to re-apply."}), 403
 
         user_dict = serialize_user(row)
-        return jsonify({"success": True, "user": user_dict, "token": create_token(user_dict)})
+        return set_session_cookie(
+            jsonify({"success": True, "user": user_dict, "token": create_token(user_dict)}),
+            user_dict
+        )
 
 
 # ---------------------------------------------------------------------------
 # Protected workspace endpoints
 # ---------------------------------------------------------------------------
+@app.route("/api/logout", methods=["POST"])
+def logout_session():
+    """Clear the HttpOnly browser session. Idempotent; also safe without a session."""
+    response = jsonify({"success": True})
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/", secure=request.is_secure,
+                           httponly=True, samesite="Lax")
+    return response
+
+
 @app.route("/api/check-status", methods=["GET"])
 @require_auth
 def check_status():
@@ -8527,9 +8674,17 @@ def verify_proof():
 
     passed = bool(evaluation.get("passed", False))
     reason = clean_text(evaluation.get("reason") or "No evaluation reason provided.", 500)
+    try:
+        confidence = max(0.0, min(1.0, float(evaluation.get("confidence") or 0)))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    needs_review = bool(evaluation.get("needs_review")) or confidence < 0.6
     status = "Completed" if passed else "Failed"
     ai_comment = f"{'Passed' if passed else 'Failed'}: {reason}"
-
+    if confidence:
+        ai_comment += f" (AI confidence: {round(confidence * 100)}%)"
+    if needs_review:
+        ai_comment += " Needs human review."
     # Keep the evidence so a manager can review it later.
     ext = "jpg" if detected_format == "JPEG" else detected_format.lower()
     proof_name = f"{user['company_id']}_{task_id}_{int(time.time())}.{ext}"
@@ -8550,12 +8705,17 @@ def verify_proof():
 
     with get_db() as conn:
         conn.execute(
-            "UPDATE tasks SET status = ?, ai_comment = ?, proof_path = ?, completed_at = ? "
+            "UPDATE tasks SET status = ?, ai_comment = ?, ai_confidence = ?, "
+            "ai_needs_review = ?, proof_path = ?, completed_at = ? "
             "WHERE id = ? AND company_id = ?",
-            (status, ai_comment, proof_name, now_local().strftime("%Y-%m-%d %H:%M"), task_id, str(user["company_id"]))
+            (status, ai_comment, confidence, 1 if needs_review else 0, proof_name,
+             now_local().strftime("%Y-%m-%d %H:%M"), task_id, str(user["company_id"]))
         )
-        log_history(conn, user["company_id"], f"AI verified task '{task['title']}' for {task['assigned_to']}: {status}")
-    return jsonify({"success": True, "status": status, "comment": ai_comment})
+        log_history(conn, user["company_id"],
+                    f"AI verified task '{task['title']}' for {task['assigned_to']}: {status}"
+                    + (" (needs human review)" if needs_review else ""))
+    return jsonify({"success": True, "status": status, "comment": ai_comment,
+                    "confidence": confidence, "needs_review": needs_review})
 
 
 @app.route("/api/tasks/proof/<int:task_id>", methods=["GET"])
