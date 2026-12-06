@@ -2035,11 +2035,11 @@ HTML_TEMPLATE = r"""
         }
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg-color); color: var(--text-color); margin: 0; display: flex; height: 100vh; overflow: hidden; transition: background 0.4s var(--ease-out-expo), color 0.4s var(--ease-out-expo); }
         
-        .sidebar { width: 265px; min-width: 265px; background: var(--bg-color); border-right: 1px solid var(--border-color); display: flex; flex-direction: column; padding: 24px; box-sizing: border-box; height: 100vh; transition: all 0.3s var(--ease-out-expo); }
+        .sidebar { width: 265px; min-width: 265px; background: var(--bg-color); border-right: 1px solid var(--border-color); display: flex; flex-direction: column; padding: 24px; box-sizing: border-box; height: 100vh; transition: width 0.3s var(--ease-out-expo), background 0.3s, border-color 0.3s; }
         .sidebar-brand { font-size: 1.15em; font-weight: 600; display: flex; align-items: center; gap: 10px; margin-bottom: 32px; color: var(--text-color); letter-spacing: -0.01em; animation: fadeInDown 0.5s var(--ease-out-expo); }
         .sidebar-menu { display: flex; flex-direction: column; gap: 4px; flex: 1; overflow-y: auto; }
         
-        .nav-item { padding: 10px 14px; border-radius: 8px; cursor: pointer; color: var(--subtext); font-weight: 500; font-size: 0.875em; transition: all 0.2s ease; border: none; background: transparent; text-align: left; width: 100%; display: flex; align-items: center; gap: 10px; box-sizing: border-box; position: relative; overflow: hidden; }
+        .nav-item { padding: 10px 14px; border-radius: 8px; cursor: pointer; color: var(--subtext); font-weight: 500; font-size: 0.875em; transition: background 0.2s ease, color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease; border: none; background: transparent; text-align: left; width: 100%; display: flex; align-items: center; gap: 10px; box-sizing: border-box; position: relative; overflow: hidden; }
         .nav-item::after { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); transform: scaleY(0); transition: transform 0.2s ease; border-radius: 0 2px 2px 0; transform-origin: bottom; }
         .nav-item:hover { background: rgba(255,255,255,0.03); color: var(--text-color); }
         .nav-item.active { background: rgba(94, 106, 210, 0.1); color: var(--text-color); border: none; box-shadow: none; transform: none; }
@@ -2062,13 +2062,13 @@ HTML_TEMPLATE = r"""
         
         .section-view { animation: sectionEnter 0.55s var(--ease-out-expo) backwards; }
 
-        .card { background: var(--card-bg); padding: 32px; border-radius: 16px; margin-bottom: 24px; box-shadow: 0 10px 35px -8px rgba(0,0,0,0.5); border: 1px solid var(--border-color); transition: all 0.3s var(--ease-out-expo); position: relative; overflow: hidden; z-index: 10; }
+        .card { background: var(--card-bg); padding: 32px; border-radius: 16px; margin-bottom: 24px; box-shadow: 0 10px 35px -8px rgba(0,0,0,0.5); border: 1px solid var(--border-color); transition: transform 0.25s var(--ease-out-expo), box-shadow 0.25s, border-color 0.25s, background 0.25s; position: relative; overflow: hidden; z-index: 10; }
         .card:hover { border-color: rgba(94, 106, 210, 0.4); transform: translateY(-3px); box-shadow: 0 16px 45px -10px rgba(94, 106, 210, 0.2); }
         
-        input, select, textarea { padding: 12px 16px; margin: 8px 0 18px 0; border-radius: 10px; border: 1px solid var(--border-color); background: var(--input-bg); color: var(--text-color); width: 100%; box-sizing: border-box; font-size: 0.9em; outline: none; transition: all 0.25s var(--ease-out-expo); position: relative; z-index: 15; }
+        input, select, textarea { padding: 12px 16px; margin: 8px 0 18px 0; border-radius: 10px; border: 1px solid var(--border-color); background: var(--input-bg); color: var(--text-color); width: 100%; box-sizing: border-box; font-size: 0.9em; outline: none; transition: border-color 0.25s, box-shadow 0.25s, background 0.25s; position: relative; z-index: 15; }
         input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 4px rgba(94, 106, 210, 0.18), 0 4px 12px rgba(0,0,0,0.2); background: var(--card-bg); transform: translateY(-1px); }
         
-        button { background: var(--accent); cursor: pointer; font-weight: 500; border: none; color: white; padding: 12px 20px; border-radius: 10px; width: 100%; font-size: 0.9em; transition: all 0.25s var(--ease-spring); display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 4px 16px rgba(94, 106, 210, 0.35); position: relative; overflow: hidden; z-index: 20; }
+        button { background: var(--accent); cursor: pointer; font-weight: 500; border: none; color: white; padding: 12px 20px; border-radius: 10px; width: 100%; font-size: 0.9em; transition: transform 0.25s var(--ease-spring), box-shadow 0.25s, background 0.2s, color 0.2s; display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 4px 16px rgba(94, 106, 210, 0.35); position: relative; overflow: hidden; z-index: 20; }
         button:hover { background: var(--accent-hover); transform: translateY(-2px); box-shadow: 0 8px 25px rgba(94, 106, 210, 0.5); }
         button:active { transform: translateY(1px) scale(0.97); box-shadow: 0 2px 10px rgba(94, 106, 210, 0.3); }
         
@@ -2079,7 +2079,7 @@ HTML_TEMPLATE = r"""
             display: block; text-align: center; text-decoration: none;
             background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-color);
             padding: 8px; font-size: 0.8em; margin-bottom: 8px; border-radius: 10px;
-            transition: all 0.25s var(--ease-out-expo);
+            transition: transform 0.25s var(--ease-out-expo), background 0.2s, color 0.2s;
         }
         .quick-link:hover {
             color: var(--text-color); text-decoration: none;
@@ -2134,7 +2134,7 @@ HTML_TEMPLATE = r"""
         .kanban-col { background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px; min-height: 450px; display: flex; flex-direction: column; }
         .kanban-col-header { font-weight: 600; font-size: 0.9em; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; padding-bottom: 10px; border-bottom: 1px solid var(--border-color); color: var(--subtext); text-transform: uppercase; letter-spacing: 0.05em; }
         .kanban-cards { flex: 1; display: flex; flex-direction: column; gap: 14px; min-height: 100px; }
-        .kanban-card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 12px; padding: 16px; cursor: grab; transition: all 0.2s var(--ease-out-expo); }
+        .kanban-card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 12px; padding: 16px; cursor: grab; transition: transform 0.2s var(--ease-out-expo), border-color 0.2s, box-shadow 0.2s; }
         .kanban-card:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: 0 8px 24px rgba(0,0,0,0.3); }
         .kanban-card:active { cursor: grabbing; }
 
@@ -2156,8 +2156,8 @@ HTML_TEMPLATE = r"""
             100% { background-position: 0% 50%; }
         }
         @keyframes sectionEnter {
-            from { opacity: 0; transform: translateY(18px) scale(0.985); filter: blur(6px); }
-            to { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+            from { opacity: 0; transform: translateY(18px) scale(0.985); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
         }
         @keyframes slideInLeft {
             from { opacity: 0; transform: translateX(-18px); }
@@ -2239,7 +2239,6 @@ HTML_TEMPLATE = r"""
             background: linear-gradient(90deg, var(--accent), #9ba5ff, #34d399, var(--accent));
             background-size: 300% 100%;
             transform: scaleX(0); transform-origin: left center;
-            animation: gradientShift 5s linear infinite;
             transition: transform 0.15s linear;
             box-shadow: 0 0 14px rgba(94, 106, 210, 0.7);
             pointer-events: none;
@@ -2260,7 +2259,6 @@ HTML_TEMPLATE = r"""
             background-size: 220% auto;
             -webkit-background-clip: text; background-clip: text;
             color: transparent;
-            animation: gradientShift 9s linear infinite;
         }
         #sidebarUserName, #sidebarUserRole, #sidebarUserStance { animation: fadeInDown 0.5s var(--ease-out-expo) backwards; }
         #sidebarUserRole { animation-delay: 0.08s; }
@@ -2272,14 +2270,17 @@ HTML_TEMPLATE = r"""
             content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px;
             background: linear-gradient(130deg, rgba(94, 106, 210, 0), rgba(94, 106, 210, 0.55), rgba(124, 137, 245, 0.18), rgba(94, 106, 210, 0));
             background-size: 200% 200%;
-            animation: gradientShift 7s linear infinite;
             -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
             -webkit-mask-composite: xor;
             mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
             mask-composite: exclude;
             opacity: 0; transition: opacity 0.4s var(--ease-out-expo); pointer-events: none;
         }
-        .card:hover::after { opacity: 1; }
+        .card:hover::after {
+            opacity: 1;
+            /* Animate only the one hovered card, never every card at rest. */
+            animation: gradientShift 4.5s linear infinite;
+        }
         .card:hover { transform: translateY(-4px); }
 
         /* Buttons: sheen sweep + ripple + colour drift */
@@ -2319,7 +2320,7 @@ HTML_TEMPLATE = r"""
         #authContainer, #waitingContainer { overflow: hidden; overflow: clip; }
         #authContainer::before, #authContainer::after,
         #waitingContainer::before, #waitingContainer::after {
-            content: ""; position: absolute; border-radius: 50%; filter: blur(70px);
+            content: ""; position: absolute; border-radius: 50%;
             pointer-events: none; z-index: 0; opacity: 0.55;
         }
         #authContainer::before, #waitingContainer::before {
@@ -2626,7 +2627,6 @@ HTML_TEMPLATE = r"""
             background:
                 radial-gradient(680px circle at 18% 8%, rgba(94, 106, 210, 0.10), transparent 60%),
                 radial-gradient(540px circle at 88% 78%, rgba(52, 211, 153, 0.06), transparent 60%);
-            animation: orbDrift 26s ease-in-out infinite alternate;
         }
         .section-view > .card { animation: cardRise 0.5s var(--ease-out-expo) backwards; }
         .section-view > .card:nth-child(2) { animation-delay: 0.05s; }
@@ -2677,11 +2677,10 @@ HTML_TEMPLATE = r"""
 
         /* --- 3D motion layer --- */
         #cursorGlow {
-            position: fixed; left: 0; top: 0; width: 460px; height: 460px; border-radius: 50%;
-            pointer-events: none; z-index: 1; opacity: 0; filter: blur(14px);
-            background: radial-gradient(circle, rgba(94,106,210,0.20), rgba(139,92,246,0.07) 42%, transparent 68%);
-            transform: translate3d(-50%, -50%, 0); transition: opacity 0.35s var(--ease-out-expo);
-            mix-blend-mode: screen;
+            position: fixed; left: 0; top: 0; width: 300px; height: 300px; border-radius: 50%;
+            pointer-events: none; z-index: 1; opacity: 0;
+            background: radial-gradient(circle, rgba(94,106,210,0.16), rgba(139,92,246,0.05) 44%, transparent 70%);
+            transform: translate3d(-50%, -50%, 0); transition: opacity 0.25s var(--ease-out-expo);
         }
         body.cursor-active #cursorGlow { opacity: 1; }
         @media (hover: none), (pointer: coarse) { #cursorGlow { display: none; } }
@@ -2694,7 +2693,6 @@ HTML_TEMPLATE = r"""
             background-size: 46px 46px;
             -webkit-mask-image: radial-gradient(circle at 50% 38%, #000 0%, transparent 74%);
             mask-image: radial-gradient(circle at 50% 38%, #000 0%, transparent 74%);
-            animation: gridDrift 28s linear infinite;
         }
         @keyframes gridDrift { to { background-position: 46px 46px, 46px 46px; } }
 
@@ -3532,6 +3530,9 @@ HTML_TEMPLATE = r"""
 
         async function apiFetch(url, options = {}) {
             options.headers = options.headers || {};
+            if (url === "/api/data" && !options.cache) {
+                options.cache = "no-cache";  // revalidate with ETag instead of re-downloading
+            }
             if (authToken && authToken !== "cookie") {
                 options.headers["Authorization"] = `Bearer ${authToken}`;
             }
@@ -3823,7 +3824,7 @@ HTML_TEMPLATE = r"""
                         if (!lastEvent) return;
                         if (glow) {
                             glow.style.transform =
-                                `translate3d(${lastEvent.clientX - 230}px, ${lastEvent.clientY - 230}px, 0)`;
+                                `translate3d(${lastEvent.clientX - 150}px, ${lastEvent.clientY - 150}px, 0)`;
                         }
                         if (finePointer && tiltTarget) {
                             tiltTarget.classList.add("is-tilting");
@@ -4366,7 +4367,11 @@ HTML_TEMPLATE = r"""
             workspaceRefreshInterval = setInterval(() => {
                 if (!currentUser || !authToken || document.hidden) return;
                 loadDashboardData();
-                if (currentUser.role === "CEO" || (currentUser.permissions && currentUser.permissions.includes("handle_approvals"))) {
+                const activeSection = document.querySelector(".section-view:not(.hidden)");
+                const activeId = activeSection ? activeSection.id : "";
+                if (activeId === "approvalsSection" &&
+                    (currentUser.role === "CEO" ||
+                     (currentUser.permissions && currentUser.permissions.includes("handle_approvals")))) {
                     if (!uiLocked) loadPendingUsers();
                     if (!uiLocked) loadEmployeesManagement();
                 }
@@ -6054,10 +6059,28 @@ HTML_TEMPLATE = r"""
                     }
                 }
 
-                const signature = JSON.stringify(data)
-                    + `|assign=${hasPerm("assign_tasks")}`
-                    + `|config=${hasPerm("config_routines")}`
-                    + `|logs=${hasPerm("view_logs")}`;
+                const signature = [
+                    (data.tasks || []).map(t => [
+                        t.id, t.status, t.title, (t.description || "").length, t.assigned_to,
+                        t.priority, t.deadline, t.proof_path ? 1 : 0, t.ai_needs_review ? 1 : 0,
+                        (t.ai_comment || "").length
+                    ].join(":")).join(","),
+                    (data.routines || []).map(r => [
+                        r.id, r.title, r.assigned_to, r.today_status
+                    ].join(":")).join(","),
+                    (data.teams || []).map(t => [
+                        t.id, t.name, t.manager_email, (t.members || []).map(m => m.email).join("+")
+                    ].join(":")).join(","),
+                    (data.history || [])[0] ? data.history[0].id : 0,
+                    data.flow ? [data.flow.active, data.flow.plan_tier, data.flow.plan_expires_at,
+                                 data.flow.seat_limit, data.flow.billing_mode].join(":") : "",
+                    data.me ? [data.me.role, data.me.stance, (data.me.permissions || []).join(","),
+                               data.me.company_name].join(":") : "",
+                    data.flow_requests || 0,
+                    `assign=${hasPerm("assign_tasks")}`,
+                    `config=${hasPerm("config_routines")}`,
+                    `logs=${hasPerm("view_logs")}`
+                ].join("|");
                 if (signature === lastDataSignature) return;
                 lastDataSignature = signature;
 
