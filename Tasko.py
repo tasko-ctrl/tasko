@@ -2743,7 +2743,35 @@ HTML_TEMPLATE = r"""
             animation-delay: var(--delay, 0s);
         }
 
-        /* Motion preference switch */
+        /* First-login feature introduction */
+        .intro-modal {
+            position: fixed; inset: 0; z-index: 100002; display: flex; align-items: center;
+            justify-content: center; padding: 20px; background: rgba(4, 6, 11, 0.82);
+            backdrop-filter: blur(6px); opacity: 1; transition: opacity 0.25s;
+        }
+        .intro-modal.hidden { display: none !important; }
+        .intro-card {
+            width: min(100%, 520px); background: linear-gradient(155deg, #121a2b, #0b111c 70%);
+            border: 1px solid rgba(94, 106, 210, 0.45); border-radius: 20px; padding: 28px;
+            box-shadow: 0 30px 90px -30px rgba(0, 0, 0, 0.95);
+            animation: introRise 0.4s var(--ease-out-expo) backwards;
+        }
+        @keyframes introRise { from { opacity: 0; transform: translateY(16px) scale(0.98); } }
+        .intro-kicker { color: #8d97f7; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+        .intro-icon { font-size: 2rem; margin: 14px 0 8px; color: #9ba5ff; }
+        .intro-card h2 { margin: 0 0 8px; font-size: 1.35rem; letter-spacing: -0.02em; }
+        .intro-card p { margin: 0; color: var(--subtext); font-size: 0.9rem; line-height: 1.65; }
+        .intro-list { margin: 16px 0 0; padding: 0; list-style: none; display: grid; gap: 9px; }
+        .intro-list li { color: #c3cad5; font-size: 0.85rem; display: flex; gap: 9px; }
+        .intro-list li::before { content: "✓"; color: #34d399; font-weight: 700; }
+        .intro-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 22px; }
+        .intro-dots { display: flex; gap: 6px; }
+        .intro-dot { width: 6px; height: 6px; border-radius: 50%; background: #2a3348; transition: background 0.2s, transform 0.2s; }
+        .intro-dot.active { background: var(--accent); transform: scale(1.25); }
+        .intro-actions { display: flex; gap: 8px; }
+        .intro-actions button { width: auto; padding: 8px 14px; font-size: 0.82rem; }
+        .intro-actions .intro-skip { background: transparent; color: var(--subtext); box-shadow: none; }
+
         .motion-toggle {
             width: 48px !important; height: 26px !important; min-width: 48px; padding: 0 !important;
             border-radius: 999px; background: var(--input-bg); border: 1px solid var(--border-color);
@@ -3367,6 +3395,21 @@ HTML_TEMPLATE = r"""
                     </div>
 
                     <div style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
+                        <label style="font-size:0.85em; color:var(--subtext); display:block; margin-bottom:10px;">Sound alerts</label>
+                        <div style="display:flex; align-items:center; gap:12px;">
+                            <button type="button" id="soundToggle" class="motion-toggle" role="switch"
+                                    aria-checked="true" onclick="toggleSoundSetting()">
+                                <span class="motion-knob"></span>
+                            </button>
+                            <span id="soundToggleText" style="font-size:0.85em; color:var(--subtext);">Chime on new activity</span>
+                        </div>
+                        <p style="font-size:0.8em; color:var(--subtext); margin:10px 0 0; line-height:1.6;">
+                            Plays a short chime for new notifications, tasks and updates. Turn it off for silent mode.
+                        </p>
+                        <button type="button" onclick="openIntro(true)" style="width:auto; padding:8px 14px; font-size:0.82em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; margin-top:12px;">Replay introduction</button>
+                    </div>
+
+                    <div style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
                         <label style="font-size:0.85em; color:var(--subtext); display:block; margin-bottom:10px;">Workspace Auto-Refresh Rate</label>
                         <select id="settingsRefreshRate" onchange="updateRefreshRateSetting()">
                             <option value="3">Fast (3 seconds)</option>
@@ -3427,6 +3470,23 @@ HTML_TEMPLATE = r"""
             <div class="notif-empty">Loading notifications...</div>
         </div>
     </aside>
+
+    <div id="introModal" class="intro-modal hidden" role="dialog" aria-modal="true" aria-labelledby="introTitle">
+        <div class="intro-card">
+            <div class="intro-kicker">Welcome to Tasko</div>
+            <div class="intro-icon" id="introIcon">✦</div>
+            <h2 id="introTitle">Your workspace, in one place</h2>
+            <p id="introText">Assign work, collect proof, and see what actually happened — without chasing updates.</p>
+            <ul id="introList" class="intro-list"></ul>
+            <div class="intro-footer">
+                <div id="introDots" class="intro-dots"></div>
+                <div class="intro-actions">
+                    <button type="button" class="intro-skip" onclick="closeIntro()">Skip</button>
+                    <button type="button" id="introNextBtn" onclick="introNext()">Next</button>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <script>
         function safeParseJSON(value, fallback) {
@@ -3549,6 +3609,170 @@ HTML_TEMPLATE = r"""
         let notifPollInterval = null;
         let notifItems = [];
         let lastNotifCount = 0;
+        let notifBaselineReady = false;
+        let soundMuted = false;
+        try { soundMuted = localStorage.getItem("tasko_sound_muted") === "1"; } catch (err) {}
+        let audioContext = null;
+        let lastChimeAt = 0;
+        let taskAudioBaseline = null;
+        let chatAudioBaselineReady = false;
+        let introStep = 0;
+
+        function ensureAudio() {
+            try {
+                if (!audioContext) {
+                    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+                    if (!AudioCtor) return null;
+                    audioContext = new AudioCtor();
+                }
+                if (audioContext.state === "suspended") audioContext.resume().catch(() => {});
+                return audioContext;
+            } catch (err) {
+                return null;
+            }
+        }
+        document.addEventListener("pointerdown", ensureAudio, { passive: true });
+        document.addEventListener("keydown", ensureAudio);
+
+        function playChime(kind = "notification") {
+            if (soundMuted || document.hidden || motionIsReduced()) return;
+            const now = Date.now();
+            if (now - lastChimeAt < 700) return;
+            const ctx = ensureAudio();
+            if (!ctx || ctx.state !== "running") return;
+            lastChimeAt = now;
+            const notes = kind === "task" ? [660, 880]
+                : kind === "update" ? [740, 988]
+                : kind === "chat" ? [520, 660]
+                : [880, 1174];
+            const start = ctx.currentTime;
+            notes.forEach((frequency, index) => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = "sine";
+                osc.frequency.value = frequency;
+                const at = start + index * 0.09;
+                gain.gain.setValueAtTime(0.0001, at);
+                gain.gain.exponentialRampToValueAtTime(0.055, at + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.32);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(at);
+                osc.stop(at + 0.34);
+            });
+        }
+
+        function applySoundSetting() {
+            const toggle = document.getElementById("soundToggle");
+            if (toggle) {
+                toggle.classList.toggle("on", !soundMuted);
+                toggle.setAttribute("aria-checked", String(!soundMuted));
+            }
+            const label = document.getElementById("soundToggleText");
+            if (label) label.textContent = soundMuted ? "Silent mode" : "Chime on new activity";
+        }
+
+        window.toggleSoundSetting = function() {
+            soundMuted = !soundMuted;
+            try { localStorage.setItem("tasko_sound_muted", soundMuted ? "1" : "0"); } catch (err) {}
+            applySoundSetting();
+            if (!soundMuted) playChime("notification");
+            showToast(soundMuted ? "Silent mode enabled." : "Sound alerts enabled.", "info");
+        };
+
+        function noteTaskActivity(tasks) {
+            const next = new Map();
+            let added = false;
+            let changed = false;
+            (tasks || []).forEach(t => {
+                const snapshot = [t.status, t.title, t.assigned_to, t.priority, t.deadline,
+                                  t.proof_path ? 1 : 0, t.ai_needs_review ? 1 : 0,
+                                  (t.ai_comment || "").length].join(":");
+                next.set(String(t.id), snapshot);
+                if (taskAudioBaseline && !taskAudioBaseline.has(String(t.id))) added = true;
+                else if (taskAudioBaseline && taskAudioBaseline.get(String(t.id)) !== snapshot) changed = true;
+            });
+            if (taskAudioBaseline && taskAudioBaseline.size > next.size) changed = true;
+            if (taskAudioBaseline && (added || changed)) playChime(added ? "task" : "update");
+            taskAudioBaseline = next;
+        }
+
+        const introSlides = [
+            {
+                icon: "✦",
+                title: "One workspace, zero chasing",
+                text: "Tasko keeps assignments, deadlines and proof in one place so you can stop asking for status updates.",
+                points: ["Assign tasks with priorities and deadlines", "Employees submit photo proof", "Everything lands in the activity log"]
+            },
+            {
+                icon: "◉",
+                title: "AI proof verification",
+                text: "Gemini checks the uploaded photo against the task brief and returns a clear pass/fail verdict with a reason.",
+                points: ["No more vague “done” messages", "Low-confidence proofs are marked for review", "You can still override a verdict manually"]
+            },
+            {
+                icon: "◷",
+                title: "Daily routines and Flow",
+                text: "Routines reset every day. Flow unlocks routines, granular employee permissions and workspace team chat.",
+                points: ["Free covers tasks, approvals and AI proofs", "Flow adds routines, permissions and chat", "Upgrade from the Flow page whenever you need it"]
+            },
+            {
+                icon: "♪",
+                title: "Never miss a beat",
+                text: "New notifications, tasks and updates can play a short chime. Prefer silence? Turn on Silent mode in Settings.",
+                points: ["Chime for notifications, tasks and updates", "Silent mode is one toggle away", "Replay this introduction from Settings anytime"]
+            }
+        ];
+
+        function introStorageKey() {
+            return `tasko_intro_seen_v1_${currentUser ? currentUser.email : "anon"}`;
+        }
+
+        function renderIntro() {
+            const slide = introSlides[introStep] || introSlides[0];
+            document.getElementById("introIcon").textContent = slide.icon;
+            document.getElementById("introTitle").textContent = slide.title;
+            document.getElementById("introText").textContent = slide.text;
+            document.getElementById("introList").innerHTML = slide.points.map(p => `<li>${escapeHtml(p)}</li>`).join("");
+            document.getElementById("introDots").innerHTML = introSlides.map((_, i) =>
+                `<span class="intro-dot${i === introStep ? " active" : ""}"></span>`).join("");
+            document.getElementById("introNextBtn").textContent =
+                introStep === introSlides.length - 1 ? "Start using Tasko" : "Next";
+        }
+
+        window.openIntro = function(force) {
+            if (!currentUser) return;
+            const modal = document.getElementById("introModal");
+            if (!force && modal && !modal.classList.contains("hidden")) return;
+            if (!force && localStorage.getItem(introStorageKey()) === "1") return;
+            introStep = 0;
+            renderIntro();
+            modal.classList.remove("hidden");
+            modal.setAttribute("aria-hidden", "false");
+            setTimeout(() => document.getElementById("introNextBtn").focus(), 30);
+        };
+
+        window.closeIntro = function() {
+            const modal = document.getElementById("introModal");
+            if (!modal) return;
+            modal.classList.add("hidden");
+            modal.setAttribute("aria-hidden", "true");
+            try { localStorage.setItem(introStorageKey(), "1"); } catch (err) {}
+        };
+
+        window.introNext = function() {
+            if (introStep < introSlides.length - 1) {
+                introStep += 1;
+                renderIntro();
+            } else {
+                closeIntro();
+            }
+        };
+
+        document.addEventListener("keydown", (event) => {
+            const modal = document.getElementById("introModal");
+            if (event.key === "Escape" && modal && !modal.classList.contains("hidden")) closeIntro();
+        });
 
         function updateNotifBadge(count) {
             const badge = document.getElementById("notifBadge");
@@ -3565,6 +3789,7 @@ HTML_TEMPLATE = r"""
                 if (bell) bell.classList.remove("has-new");
             }
             if (increased && value > 0) {
+                if (notifBaselineReady) playChime("notification");
                 badge.classList.remove("pop");
                 void badge.offsetWidth;
                 badge.classList.add("pop");
@@ -3576,6 +3801,7 @@ HTML_TEMPLATE = r"""
                     setTimeout(() => bell.classList.remove("has-new"), 900);
                 }
             }
+            notifBaselineReady = true;
             lastNotifCount = value;
         }
 
@@ -3726,6 +3952,7 @@ HTML_TEMPLATE = r"""
             }
             notifItems = [];
             updateNotifBadge(0);
+            notifBaselineReady = false;
             closeNotifications();
         }
 
@@ -3900,6 +4127,7 @@ HTML_TEMPLATE = r"""
         window.addEventListener("DOMContentLoaded", () => {
             initMotionEffects();
             applyMotionPreference();
+            applySoundSetting();
             if (currentTheme === "light") {
                 document.body.classList.add("light-theme");
             }
@@ -4587,6 +4815,11 @@ HTML_TEMPLATE = r"""
             historyTopId = null;
             historyOldestId = null;
             historyHasMore = false;
+            taskAudioBaseline = null;
+            chatAudioBaselineReady = false;
+            notifBaselineReady = false;
+            const introModal = document.getElementById("introModal");
+            if (introModal) introModal.classList.add("hidden");
             authToken = null;
             lastDataSignature = "";
             lastChatId = 0;
@@ -5333,6 +5566,7 @@ HTML_TEMPLATE = r"""
             handleFlowReturn();
             refreshNotificationCount();
             startNotificationPolling();
+            setTimeout(() => window.openIntro(false), 500);
         }
 
         let phoneBeingVerified = "";
@@ -6034,7 +6268,7 @@ HTML_TEMPLATE = r"""
                 }
                 if (!res.ok) return;
                 const data = await res.json();
-
+                noteTaskActivity(data.tasks);
                 if (data.flow) {
                     const flowChanged = JSON.stringify(data.flow) !== JSON.stringify(currentFlow);
                     currentFlow = data.flow;
@@ -6596,6 +6830,9 @@ HTML_TEMPLATE = r"""
                 const res = await apiFetch(url);
                 if (!res.ok) return;
                 const data = await res.json();
+                const newChatFromOther = (data.messages || []).some(m => m.sender !== currentUser.name);
+                if (!chatAudioBaselineReady) chatAudioBaselineReady = true;
+                else if (newChatFromOther) playChime("chat");
                 const box = document.getElementById("chatBox");
                 if (!box) return;
 

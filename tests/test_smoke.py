@@ -1722,6 +1722,39 @@ def test_admin_unlock_rate_limit_counts_bad_tokens():
     Tasko.clear_rate_limits()
 
 
+def test_intro_and_sound_controls_are_present(client):
+    page = client.get("/app").get_data(as_text=True)
+    for marker in ('id="introModal"', 'id="soundToggle"', 'id="introNextBtn"',
+                   "openIntro", "introNext", "playChime", "tasko_sound_muted",
+                   "Silent mode"):
+        assert marker in page, marker
+
+
+def test_sensitive_apis_reject_missing_sessions_without_500(client):
+    unauthenticated = Tasko.app.test_client()
+    checks = [
+        ("get", "/api/data"),
+        ("get", "/api/history"),
+        ("get", "/api/history/export"),
+        ("get", "/api/notifications"),
+        ("get", "/api/notifications/count"),
+        ("get", "/api/admin/pending-users"),
+        ("get", "/api/flow/status"),
+        ("post", "/api/tasks"),
+        ("post", "/api/chat"),
+        ("post", "/api/admin/update-company"),
+    ]
+    for method, path in checks:
+        response = getattr(unauthenticated, method)(path)
+        assert response.status_code in (401, 403), (method, path, response.status_code)
+
+
+def test_ai_confidence_columns_exist(client):
+    with Tasko.get_db() as conn:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    assert {"ai_confidence", "ai_needs_review"}.issubset(columns)
+
+
 def test_admin_unlock_without_token_shows_a_form(client):
     page = client.get("/admin/unlock")
     assert page.status_code == 200
