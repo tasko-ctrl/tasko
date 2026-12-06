@@ -1057,6 +1057,15 @@ def test_payu_reply_with_padded_key_is_accepted(client):
     assert delivered.status_code == 200, delivered.data
 
 
+def test_payu_nested_json_webhook_is_accepted(client):
+    ceo = signup(client, "NestPay", "nestpay@flow.test", company_name="Nest Pay")
+    checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
+    fields = payu_reply(checkout)
+    delivered = client.post("/api/payu/webhook", json={"response": fields})
+    assert delivered.status_code == 200, delivered.data
+    assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is True
+
+
 def test_payu_json_webhook_is_accepted(client):
     """PayU docs disagree on form vs JSON webhooks, so both are supported."""
     ceo = signup(client, "JsonPay", "jsonpay@flow.test", company_name="Json Pay")

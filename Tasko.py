@@ -8696,13 +8696,18 @@ def _payu_callback_fields():
         fields[str(key)] = str(value)
     body = request.get_json(silent=True)
     if isinstance(body, dict):
-        for container in ("data", "payload"):
+        for container in ("data", "payload", "response", "transaction", "transaction_details"):
             if isinstance(body.get(container), dict):
                 body = body[container]
                 break
         for key, value in body.items():
             if isinstance(value, (str, int, float, bool)):
                 fields.setdefault(str(key), str(value))
+            elif isinstance(value, dict):
+                # Some gateways nest the real fields one level deeper.
+                for inner_key, inner_value in value.items():
+                    if isinstance(inner_value, (str, int, float, bool)):
+                        fields.setdefault(str(inner_key), str(inner_value))
     # A few PayU/partner payloads use a slightly different txnid spelling.
     if not str(fields.get("txnid") or "").strip():
         for alias in ("txn_id", "txnId", "transaction_id", "transactionId"):
@@ -8754,7 +8759,8 @@ def _verify_payu_reply(fields):
             request.content_type, sorted(request.form.keys()), sorted(request.args.keys()),
             bool(request.get_json(silent=True))
         )
-        return "PayU reply is missing txnid."
+        return (f"PayU reply is missing txnid "
+                f"(fields: {','.join(sorted(fields.keys()))[:180] or 'none'}).")
     if not str(fields.get("hash") or "").strip():
         return "PayU reply is missing the hash."
     if not str(fields.get("status") or "").strip():
