@@ -2772,6 +2772,38 @@ HTML_TEMPLATE = r"""
         .intro-actions button { width: auto; padding: 8px 14px; font-size: 0.82rem; }
         .intro-actions .intro-skip { background: transparent; color: var(--subtext); box-shadow: none; }
 
+        /* Interactive guided walkthrough */
+        .tour-layer { position: fixed; inset: 0; z-index: 100003; pointer-events: none; }
+        .tour-layer.hidden { display: none !important; }
+        .tour-spot {
+            position: fixed; border-radius: 10px; pointer-events: none;
+            box-shadow: 0 0 0 9999px rgba(3, 6, 12, 0.72), 0 0 0 2px var(--accent),
+                        0 0 28px 4px rgba(94, 106, 210, 0.55);
+            transition: top 0.28s var(--ease-out-expo), left 0.28s var(--ease-out-expo),
+                        width 0.28s var(--ease-out-expo), height 0.28s var(--ease-out-expo);
+        }
+        .tour-tip {
+            position: fixed; width: 330px; max-width: calc(100vw - 28px);
+            background: #111827; border: 1px solid rgba(94, 106, 210, 0.5);
+            border-radius: 14px; padding: 18px; pointer-events: auto;
+            box-shadow: 0 24px 70px -24px rgba(0, 0, 0, 0.95);
+            transition: top 0.2s var(--ease-out-expo), left 0.2s var(--ease-out-expo);
+        }
+        .tour-progress { color: #8d97f7; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+        .tour-tip h3 { margin: 7px 0 7px; font-size: 1.05rem; }
+        .tour-tip p { margin: 0; color: var(--subtext); font-size: 0.84rem; line-height: 1.6; }
+        .tour-actions { display: flex; align-items: center; gap: 7px; margin-top: 16px; }
+        .tour-actions button { width: auto; padding: 7px 12px; font-size: 0.78rem; }
+        .tour-actions .tour-back, .tour-actions .tour-skip {
+            background: transparent; color: var(--subtext); box-shadow: none;
+        }
+        .tour-actions .tour-back:disabled { opacity: 0.35; }
+        .tour-actions #tourNextBtn { margin-left: auto; }
+        @media (max-width: 700px) {
+            .tour-tip { left: 14px !important; right: 14px; top: auto !important; bottom: 16px; width: auto; }
+            .tour-spot { box-shadow: 0 0 0 9999px rgba(3, 6, 12, 0.76), 0 0 0 2px var(--accent); }
+        }
+
         .motion-toggle {
             width: 48px !important; height: 26px !important; min-width: 48px; padding: 0 !important;
             border-radius: 999px; background: var(--input-bg); border: 1px solid var(--border-color);
@@ -3030,7 +3062,7 @@ HTML_TEMPLATE = r"""
             </div>
             
             <div class="sidebar-menu">
-                <button type="button" class="nav-item active" onclick="switchSection('tasksSection', this)">Assigned Tasks</button>
+                <button type="button" id="navTasks" class="nav-item active" onclick="switchSection('tasksSection', this)">Assigned Tasks</button>
                 <button type="button" class="nav-item" onclick="switchSection('routinesSection', this)">Daily Routines</button>
                 <button type="button" id="navAssign" class="nav-item ceo-only hidden" onclick="switchSection('assignSection', this)">Assign Task</button>
                 <button type="button" id="navRoutinesConfig" class="nav-item ceo-only hidden" onclick="switchSection('routinesConfigSection', this)">Set Daily Routines <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
@@ -3039,7 +3071,7 @@ HTML_TEMPLATE = r"""
                 <button type="button" id="navTeams" class="nav-item hidden" onclick="switchSection('teamsSection', this)">Teams</button>
                 <button type="button" id="navFlow" class="nav-item" onclick="switchSection('flowSection', this)">Flow <span id="navFlowBadge" class="flow-nav-badge">Upgrade</span></button>
                 <button type="button" id="navLogs" class="nav-item" onclick="switchSection('logsSection', this)">Activity Logs</button>
-                <button type="button" class="nav-item" onclick="switchSection('settingsSection', this)">Settings</button>
+                <button type="button" id="navSettings" class="nav-item" onclick="switchSection('settingsSection', this)">Settings</button>
             </div>
 
             <div class="sidebar-footer" style="border-top:1px solid var(--border-color); padding-top:16px; margin-top:auto;">
@@ -3407,6 +3439,7 @@ HTML_TEMPLATE = r"""
                             Plays a short chime for new notifications, tasks and updates. Turn it off for silent mode.
                         </p>
                         <button type="button" onclick="openIntro(true)" style="width:auto; padding:8px 14px; font-size:0.82em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; margin-top:12px;">Replay introduction</button>
+                        <button type="button" onclick="startWalkthrough(true)" style="width:auto; padding:8px 14px; font-size:0.82em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; margin-top:12px;">Start interactive walkthrough</button>
                     </div>
 
                     <div style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
@@ -3484,6 +3517,20 @@ HTML_TEMPLATE = r"""
                     <button type="button" class="intro-skip" onclick="closeIntro()">Skip</button>
                     <button type="button" id="introNextBtn" onclick="introNext()">Next</button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="tourLayer" class="tour-layer hidden" aria-live="polite">
+        <div id="tourSpot" class="tour-spot" aria-hidden="true"></div>
+        <div id="tourTip" class="tour-tip" role="dialog" aria-label="Interactive walkthrough">
+            <div id="tourProgress" class="tour-progress">Step 1 of 6</div>
+            <h3 id="tourTitle">Your tasks</h3>
+            <p id="tourText"></p>
+            <div class="tour-actions">
+                <button type="button" id="tourBack" class="tour-back" onclick="tourBack()">Back</button>
+                <button type="button" class="tour-skip" onclick="closeWalkthrough()">Skip</button>
+                <button type="button" id="tourNextBtn" onclick="tourNext()">Next</button>
             </div>
         </div>
     </div>
@@ -3737,7 +3784,7 @@ HTML_TEMPLATE = r"""
             document.getElementById("introDots").innerHTML = introSlides.map((_, i) =>
                 `<span class="intro-dot${i === introStep ? " active" : ""}"></span>`).join("");
             document.getElementById("introNextBtn").textContent =
-                introStep === introSlides.length - 1 ? "Start using Tasko" : "Next";
+                introStep === introSlides.length - 1 ? "Start interactive tour" : "Next";
         }
 
         window.openIntro = function(force) {
@@ -3766,13 +3813,132 @@ HTML_TEMPLATE = r"""
                 renderIntro();
             } else {
                 closeIntro();
+                startWalkthrough(true);
             }
         };
 
+        const tourSteps = [
+            { target: "#navTasks", section: "tasksSection", title: "Your assigned tasks",
+              text: "Everything assigned to you lives here. Open a task, check its deadline, and submit photo proof when it is done." },
+            { target: "#navAssign", section: "assignSection", title: "Assign work in seconds",
+              text: "Managers can create a task, choose a person or a whole team, set a priority and deadline, and require proof." },
+            { target: "#navRoutinesConfig", section: "routinesConfigSection", title: "Daily routines",
+              text: "Routines are recurring checklists that reset every day. Flow unlocks creating and managing them." },
+            { target: "#navChat", section: "chatSection", title: "Team chat",
+              text: "One shared conversation for the workspace, kept beside the work it belongs to. Flow unlocks chat." },
+            { target: "#navFlow", section: "flowSection", title: "Flow plans",
+              text: "Upgrade here when you need routines, granular permissions and team chat. Pricing is based on your actual headcount." },
+            { target: "#notifBell", section: "", title: "Notifications",
+              text: "The bell shows new notifications. New activity can also play a short chime — switch it off with Silent mode in Settings." },
+            { target: "#navSettings", section: "settingsSection", title: "Settings",
+              text: "Customize theme, motion, sound alerts, people limits, and replay this walkthrough whenever you want." }
+        ];
+        let tourIndex = 0;
+        let tourTargets = [];
+        let tourReturnFocus = null;
+
+        function tourStorageKey() {
+            return `tasko_tour_seen_v1_${currentUser ? currentUser.email : "anon"}`;
+        }
+
+        function positionTour() {
+            const step = tourTargets[tourIndex];
+            if (!step) return;
+            const el = document.querySelector(step.target);
+            if (!el) return;
+            const rect = el.getBoundingClientRect();
+            const spot = document.getElementById("tourSpot");
+            const tip = document.getElementById("tourTip");
+            const pad = 6;
+            spot.style.top = `${Math.max(4, rect.top - pad)}px`;
+            spot.style.left = `${Math.max(4, rect.left - pad)}px`;
+            spot.style.width = `${Math.max(8, rect.width + pad * 2)}px`;
+            spot.style.height = `${Math.max(8, rect.height + pad * 2)}px`;
+            const tipWidth = tip.offsetWidth || 330;
+            const tipHeight = tip.offsetHeight || 190;
+            let left = rect.right + 16;
+            let top = rect.top - 8;
+            if (left + tipWidth > window.innerWidth - 12) left = rect.left - tipWidth - 16;
+            if (left < 12) left = Math.max(12, (window.innerWidth - tipWidth) / 2);
+            top = Math.max(12, Math.min(top, window.innerHeight - tipHeight - 12));
+            tip.style.left = `${left}px`;
+            tip.style.top = `${top}px`;
+        }
+
+        function showTourStep() {
+            const step = tourTargets[tourIndex];
+            if (!step) return;
+            const el = document.querySelector(step.target);
+            if (!el) { closeWalkthrough(); return; }
+            document.getElementById("tourProgress").textContent =
+                `Step ${tourIndex + 1} of ${tourTargets.length}`;
+            document.getElementById("tourTitle").textContent = step.title;
+            document.getElementById("tourText").textContent = step.text;
+            document.getElementById("tourBack").disabled = tourIndex === 0;
+            document.getElementById("tourNextBtn").textContent =
+                tourIndex === tourTargets.length - 1 ? "Finish" : "Next";
+            if (step.section) {
+                const nav = el.classList.contains("nav-item") ? el : document.getElementById(step.section);
+                switchSection(step.section, nav);
+            }
+            el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: motionIsReduced() ? "auto" : "smooth" });
+            setTimeout(positionTour, 30);
+        }
+
+        window.startWalkthrough = function(force) {
+            if (!currentUser) return;
+            if (!force && localStorage.getItem(tourStorageKey()) === "1") return;
+            closeIntro();
+            tourTargets = tourSteps
+                .map(step => ({ ...step, el: document.querySelector(step.target) }))
+                .filter(step => step.el && step.el.offsetParent !== null);
+            if (!tourTargets.length) return;
+            tourIndex = 0;
+            tourReturnFocus = document.activeElement;
+            const layer = document.getElementById("tourLayer");
+            layer.classList.remove("hidden");
+            showTourStep();
+            setTimeout(() => document.getElementById("tourNextBtn").focus(), 40);
+        };
+
+        window.closeWalkthrough = function() {
+            const layer = document.getElementById("tourLayer");
+            if (!layer) return;
+            layer.classList.add("hidden");
+            try { localStorage.setItem(tourStorageKey(), "1"); } catch (err) {}
+            if (tourReturnFocus && document.contains(tourReturnFocus)) tourReturnFocus.focus();
+        };
+
+        window.tourNext = function() {
+            if (tourIndex >= tourTargets.length - 1) {
+                closeWalkthrough();
+                return;
+            }
+            tourIndex += 1;
+            showTourStep();
+        };
+
+        window.tourBack = function() {
+            if (tourIndex <= 0) return;
+            tourIndex -= 1;
+            showTourStep();
+        };
+
         document.addEventListener("keydown", (event) => {
-            const modal = document.getElementById("introModal");
-            if (event.key === "Escape" && modal && !modal.classList.contains("hidden")) closeIntro();
+            const layer = document.getElementById("tourLayer");
+            if (!layer || layer.classList.contains("hidden")) return;
+            if (event.key === "Escape") closeWalkthrough();
+            else if (event.key === "ArrowRight") tourNext();
+            else if (event.key === "ArrowLeft") tourBack();
         });
+        window.addEventListener("resize", () => {
+            const layer = document.getElementById("tourLayer");
+            if (layer && !layer.classList.contains("hidden")) positionTour();
+        });
+        window.addEventListener("scroll", () => {
+            const layer = document.getElementById("tourLayer");
+            if (layer && !layer.classList.contains("hidden")) positionTour();
+        }, true);
 
         function updateNotifBadge(count) {
             const badge = document.getElementById("notifBadge");
@@ -4820,6 +4986,8 @@ HTML_TEMPLATE = r"""
             notifBaselineReady = false;
             const introModal = document.getElementById("introModal");
             if (introModal) introModal.classList.add("hidden");
+            const tourLayer = document.getElementById("tourLayer");
+            if (tourLayer) tourLayer.classList.add("hidden");
             authToken = null;
             lastDataSignature = "";
             lastChatId = 0;
@@ -5566,7 +5734,10 @@ HTML_TEMPLATE = r"""
             handleFlowReturn();
             refreshNotificationCount();
             startNotificationPolling();
-            setTimeout(() => window.openIntro(false), 500);
+            setTimeout(() => {
+                if (!localStorage.getItem(introStorageKey())) window.openIntro(false);
+                else if (!localStorage.getItem(tourStorageKey())) window.startWalkthrough(false);
+            }, 500);
         }
 
         let phoneBeingVerified = "";

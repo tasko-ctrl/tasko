@@ -1726,7 +1726,8 @@ def test_intro_and_sound_controls_are_present(client):
     page = client.get("/app").get_data(as_text=True)
     for marker in ('id="introModal"', 'id="soundToggle"', 'id="introNextBtn"',
                    "openIntro", "introNext", "playChime", "tasko_sound_muted",
-                   "Silent mode"):
+                   "Silent mode", 'id="tourLayer"', "startWalkthrough", "tourNext",
+                   "Start interactive walkthrough"):
         assert marker in page, marker
 
 
