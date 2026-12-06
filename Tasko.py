@@ -252,8 +252,16 @@ else:
 # --- PayU India configuration (hosted checkout: form POST + SHA-512 hashes) ---
 # Get the Key and Salt from the PayU dashboard. Test and live use DIFFERENT pairs.
 # NEVER put real keys or the salt in this file or in git - use Railway variables.
-PAYU_MERCHANT_KEY = (os.environ.get("PAYU_MERCHANT_KEY") or "").strip()
-PAYU_MERCHANT_SALT = (os.environ.get("PAYU_MERCHANT_SALT") or "").strip()
+def _clean_payu_credential(value):
+    """Trim whitespace and accidental surrounding quotes pasted into Railway."""
+    value = (value or "").strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1].strip()
+    return value
+
+
+PAYU_MERCHANT_KEY = _clean_payu_credential(os.environ.get("PAYU_MERCHANT_KEY"))
+PAYU_MERCHANT_SALT = _clean_payu_credential(os.environ.get("PAYU_MERCHANT_SALT"))
 # PAYU_MODE is accepted as an alias because some dashboards label it that way.
 _payu_env_raw = (os.environ.get("PAYU_ENV") or os.environ.get("PAYU_MODE") or "test").strip().lower()
 if _payu_env_raw in ("live", "prod", "production"):
@@ -301,6 +309,20 @@ def payu_payment_url():
 PAYU_CONFIG_ERROR = payu_config_error()
 if FLOW_PAYMENT_PROVIDER == "payu" and PAYU_CONFIG_ERROR:
     print(f"WARNING: {PAYU_CONFIG_ERROR} Flow upgrades will be refused until it is fixed.", flush=True)
+if FLOW_PAYMENT_PROVIDER == "payu" and not PAYU_CONFIG_ERROR:
+    # Never print the key or salt. Lengths are enough to catch a swapped pair.
+    print(f"PayU config: env={PAYU_ENV}, key_length={len(PAYU_MERCHANT_KEY)}, "
+          f"salt_length={len(PAYU_MERCHANT_SALT)}, "
+          f"endpoint={PAYU_BASE_URL or PAYU_BASE_URLS[PAYU_ENV]}", flush=True)
+    if PAYU_MERCHANT_KEY == PAYU_MERCHANT_SALT:
+        print("WARNING: PayU key and salt are identical. Key and salt are probably swapped.", flush=True)
+    if len(PAYU_MERCHANT_KEY) > 24:
+        print("WARNING: PayU merchant key is unusually long; this looks like the salt. "
+              "Check that PAYU_MERCHANT_KEY and PAYU_MERCHANT_SALT are not swapped.", flush=True)
+    if PAYU_ENV == "test" and PAYU_BASE_URL and "secure.payu.in" in PAYU_BASE_URL:
+        print("WARNING: PAYU_ENV=test but PAYU_BASE_URL points at live PayU.", flush=True)
+    if PAYU_ENV == "live" and PAYU_BASE_URL and "test.payu.in" in PAYU_BASE_URL:
+        print("WARNING: PAYU_ENV=live but PAYU_BASE_URL points at test PayU.", flush=True)
 
 # Proof photos are shrunk before saving, and old ones are deleted (set PROOF_RETENTION_DAYS=0 to keep forever).
 PROOF_MAX_SIDE = 1600
@@ -1432,17 +1454,26 @@ def assignee_exists(conn, company_id, name):
 _rate_lock = threading.Lock()
 _rate_hits = defaultdict(deque)
 RATE_DB_PATH = os.path.join(DATA_DIR, "rate_limits.db")
+_rate_db_ready = False
+_rate_last_cleanup = 0.0
 
 
 def _rate_db_connect():
+    global _rate_db_ready
     conn = sqlite3.connect(RATE_DB_PATH, timeout=10)
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS rate_hits ("
-        "bucket TEXT NOT NULL, key TEXT NOT NULL, ts REAL NOT NULL)"
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_rate_hits_lookup ON rate_hits (bucket, key, ts)"
-    )
+    if not _rate_db_ready:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS rate_hits ("
+            "bucket TEXT NOT NULL, key TEXT NOT NULL, ts REAL NOT NULL)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_rate_hits_lookup ON rate_hits (bucket, key, ts)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_rate_hits_ts ON rate_hits (ts)")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.commit()
+        _rate_db_ready = True
     return conn
 
 
@@ -1497,8 +1528,11 @@ def is_rate_limited(bucket, key, limit, window_seconds):
                 "INSERT INTO rate_hits (bucket, key, ts) VALUES (?, ?, ?)",
                 (bucket, key, now)
             )
-            # Keep the shared table from growing forever; cheap and indexed.
-            conn.execute("DELETE FROM rate_hits WHERE ts < ?", (now - 86400,))
+            # Keep the shared table from growing forever; no need to scan on every call.
+            global _rate_last_cleanup
+            if now - _rate_last_cleanup > 3600:
+                conn.execute("DELETE FROM rate_hits WHERE ts < ?", (now - 86400,))
+                _rate_last_cleanup = now
             conn.commit()
             return False
         finally:
@@ -9431,6 +9465,12 @@ def _verify_payu_reply(fields):
             sorted(request.args.keys()), bool(request.get_json(silent=True))
         )
         if payu_error:
+            lowered = payu_error.lower()
+            if "salt could not be fetched" in lowered or "salt could not be" in lowered:
+                return ("PayU could not find the salt for this merchant key. This is a credential "
+                        "mismatch: use the TEST key and TEST salt from the PayU dashboard with "
+                        "PAYU_ENV=test, make sure they are not swapped, and start a new checkout. "
+                        "No transaction was created.")
             return (f"PayU rejected the payment before creating a transaction: "
                     f"{payu_error} No transaction was created; please try again.")
         return (f"PayU reply is missing txnid "

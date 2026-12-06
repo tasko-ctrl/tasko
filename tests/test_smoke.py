@@ -1090,6 +1090,17 @@ def test_payu_convenience_fee_total_is_accepted(client):
     assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is True
 
 
+def test_payu_salt_fetch_error_is_explained(client):
+    response = client.post("/api/payu/webhook", json={
+        "key": Tasko.PAYU_MERCHANT_KEY,
+        "error": "Salt could not be fetched from CO. Reason: Some Error while file being Curled Some",
+    })
+    assert response.status_code == 400
+    body = response.get_data(as_text=True)
+    assert "credential mismatch" in body
+    assert "not swapped" in body
+
+
 def test_payu_error_only_callback_surfaces_payu_error(client):
     response = client.post("/api/payu/webhook", json={
         "key": Tasko.PAYU_MERCHANT_KEY,
