@@ -8947,11 +8947,15 @@ def _verify_payu_reply(fields):
     # Normalize the field so the reverse hash uses exactly the same key string.
     fields["key"] = received_key
     if not str(fields.get("txnid") or "").strip():
+        payu_error = clean_text(fields.get("error") or "", 200)
         app.logger.warning(
-            "PayU reply missing txnid: content_type=%r form_keys=%s arg_keys=%s json=%s",
-            request.content_type, sorted(request.form.keys()), sorted(request.args.keys()),
-            bool(request.get_json(silent=True))
+            "PayU reply missing txnid: error=%r content_type=%r form_keys=%s arg_keys=%s json=%s",
+            payu_error, request.content_type, sorted(request.form.keys()),
+            sorted(request.args.keys()), bool(request.get_json(silent=True))
         )
+        if payu_error:
+            return (f"PayU rejected the payment before creating a transaction: "
+                    f"{payu_error} No money was deducted; please try again.")
         return (f"PayU reply is missing txnid "
                 f"(fields: {','.join(sorted(fields.keys()))[:180] or 'none'}).")
     if not str(fields.get("hash") or "").strip():

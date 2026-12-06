@@ -1038,6 +1038,17 @@ def test_payu_convenience_fee_total_is_accepted(client):
     assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is True
 
 
+def test_payu_error_only_callback_surfaces_payu_error(client):
+    response = client.post("/api/payu/webhook", json={
+        "key": Tasko.PAYU_MERCHANT_KEY,
+        "error": "Invalid merchant key or salt",
+    })
+    assert response.status_code == 400
+    body = response.get_data(as_text=True)
+    assert "Invalid merchant key or salt" in body
+    assert "No money was deducted" in body
+
+
 def test_payu_success_callback_accepts_query_string(client):
     ceo = signup(client, "QueryPay", "querypay@flow.test", company_name="Query Pay")
     checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
