@@ -277,6 +277,11 @@
             font-size: 0.85rem;
             margin-top: 40px;
         }
+        @media (max-width: 980px) {
+            /* Five nav links plus three actions do not fit on a tablet. */
+            .nav-links { display: none; }
+            .navbar { flex-wrap: wrap; }
+        }
         @media (max-width: 720px) {
             html, body { width: 100%; max-width: 100%; overflow-x: hidden; }
             body { overflow-x: clip; }
