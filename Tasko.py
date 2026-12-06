@@ -1737,6 +1737,17 @@ HTML_TEMPLATE = r"""
 <head>
     <meta charset="UTF-8">
     <title>Tasko - Workspace Manager</title>
+    <script>
+        // Apply the saved motion preference before the first paint to avoid a flash.
+        try {
+            const storedMotion = localStorage.getItem("tasko_motion");
+            if (storedMotion === "reduced") {
+                document.documentElement.classList.add("reduce-motion");
+            } else if (storedMotion === "full") {
+                document.documentElement.classList.add("force-motion");
+            }
+        } catch (err) {}
+    </script>
     <link rel="icon" type="image/png" href="/favicon.ico">
     <link rel="apple-touch-icon" href="/favicon.ico">
     
@@ -2257,7 +2268,10 @@ HTML_TEMPLATE = r"""
             #authContainer, #waitingContainer { height: auto; min-height: 100vh; padding: 20px; box-sizing: border-box; }
         }
         @media (prefers-reduced-motion: reduce) {
-            *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+            html:not(.force-motion) *, html:not(.force-motion) *::before, html:not(.force-motion) *::after {
+                animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+                transition-duration: 0.01ms !important;
+            }
         }
 
         /* --- Notification Center --- */
@@ -2471,6 +2485,34 @@ HTML_TEMPLATE = r"""
             animation: confettiFall var(--dur, 2.2s) cubic-bezier(0.2, 0.65, 0.4, 1) forwards;
             animation-delay: var(--delay, 0s);
         }
+
+        /* Motion preference switch */
+        .motion-toggle {
+            width: 48px !important; height: 26px !important; min-width: 48px; padding: 0 !important;
+            border-radius: 999px; background: var(--input-bg); border: 1px solid var(--border-color);
+            position: relative; box-shadow: none !important; flex: 0 0 auto; overflow: visible;
+        }
+        .motion-toggle::after { display: none !important; }
+        .motion-toggle .motion-knob {
+            position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
+            background: var(--subtext); transition: transform 0.28s var(--ease-spring), background 0.25s;
+        }
+        .motion-toggle.on { background: var(--accent); border-color: var(--accent); }
+        .motion-toggle.on .motion-knob { transform: translateX(22px); background: #fff; }
+        html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after {
+            animation-duration: 0.001ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.001ms !important;
+            scroll-behavior: auto !important;
+        }
+        html.reduce-motion #cursorGlow,
+        html.reduce-motion .confetti-piece { display: none !important; }
+        html.reduce-motion .main-content::before,
+        html.reduce-motion .main-content::after { animation: none !important; }
+        html.reduce-motion .is-tilting { transform: none !important; }
+        html.reduce-motion .card, html.reduce-motion .flow-tier,
+        html.reduce-motion .task-card, html.reduce-motion .kanban-col,
+        html.reduce-motion .notif-item { transform: none !important; }
     </style>
 </head>
 <body>
@@ -3047,6 +3089,20 @@ HTML_TEMPLATE = r"""
                     </div>
 
                     <div style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
+                        <label style="font-size:0.85em; color:var(--subtext); display:block; margin-bottom:10px;">Motion &amp; animations</label>
+                        <div style="display:flex; align-items:center; gap:12px;">
+                            <button type="button" id="motionToggle" class="motion-toggle" role="switch"
+                                    aria-checked="true" onclick="toggleMotionSetting()">
+                                <span class="motion-knob"></span>
+                            </button>
+                            <span id="motionToggleText" style="font-size:0.85em; color:var(--subtext);">Full animations</span>
+                        </div>
+                        <p style="font-size:0.8em; color:var(--subtext); margin:10px 0 0; line-height:1.6;">
+                            Turn this off for a calmer, almost-static app (no 3D tilt, confetti, cursor light or section transitions).
+                        </p>
+                    </div>
+
+                    <div style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
                         <label style="font-size:0.85em; color:var(--subtext); display:block; margin-bottom:10px;">Workspace Auto-Refresh Rate</label>
                         <select id="settingsRefreshRate" onchange="updateRefreshRateSetting()">
                             <option value="3">Fast (3 seconds)</option>
@@ -3382,7 +3438,7 @@ HTML_TEMPLATE = r"""
         setInterval(updateLiveClock, 30000);
 
         function celebrateFlow() {
-            if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+            if (motionIsReduced()) return;
             const colors = ["#5e6ad2", "#8b5cf6", "#34d399", "#fbbf24", "#f472b6", "#93c5fd"];
             for (let i = 0; i < 34; i += 1) {
                 const piece = document.createElement("span");
@@ -3402,12 +3458,17 @@ HTML_TEMPLATE = r"""
         // Never leave the loading overlay stuck because of a failed request.
         window.addEventListener("unhandledrejection", () => hideLoader());
 
-        function initMotionEffects() {
-            const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        function motionIsReduced() {
+            const root = document.documentElement;
+            if (root.classList.contains("reduce-motion")) return true;
+            if (root.classList.contains("force-motion")) return false;
+            return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        }
 
+        function initMotionEffects() {
             // Ripple on every button click.
             document.addEventListener("click", (event) => {
-                if (reduceMotion) return;
+                if (motionIsReduced()) return;
                 const btn = event.target.closest("button");
                 if (!btn || btn.disabled) return;
                 const rect = btn.getBoundingClientRect();
@@ -3423,7 +3484,7 @@ HTML_TEMPLATE = r"""
             });
 
             // 3D pointer layer: cursor light, card tilt and spotlight.
-            if (!reduceMotion) {
+            {
                 let frame = null;
                 let lastEvent = null;
                 let tiltTarget = null;
@@ -3438,6 +3499,12 @@ HTML_TEMPLATE = r"""
                 };
                 document.addEventListener("pointermove", (event) => {
                     if (event.pointerType === "touch") return;
+                    if (motionIsReduced()) {
+                        document.body.classList.remove("cursor-active");
+                        if (activeTilt) resetTilt(activeTilt);
+                        activeTilt = null;
+                        return;
+                    }
                     document.body.classList.add("cursor-active");
                     lastEvent = event;
                     tiltTarget = event.target && event.target.closest
@@ -3495,8 +3562,38 @@ HTML_TEMPLATE = r"""
             updateProgress();
         }
 
+        function applyMotionPreference() {
+            let stored = null;
+            try { stored = localStorage.getItem("tasko_motion"); } catch (err) {}
+            const systemReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            const reduced = stored === "reduced" || (stored !== "full" && systemReduced);
+            const root = document.documentElement;
+            root.classList.toggle("reduce-motion", reduced);
+            root.classList.toggle("force-motion", stored === "full");
+            const toggle = document.getElementById("motionToggle");
+            if (toggle) {
+                toggle.classList.toggle("on", !reduced);
+                toggle.setAttribute("aria-checked", String(!reduced));
+            }
+            const label = document.getElementById("motionToggleText");
+            if (label) label.textContent = reduced ? "Reduced motion" : "Full animations";
+            if (reduced) {
+                document.body.classList.remove("cursor-active");
+                document.querySelectorAll(".is-tilting").forEach(el => el.classList.remove("is-tilting"));
+                document.querySelectorAll(".confetti-piece").forEach(el => el.remove());
+            }
+        }
+
+        window.toggleMotionSetting = function() {
+            const currentlyReduced = motionIsReduced();
+            try { localStorage.setItem("tasko_motion", currentlyReduced ? "full" : "reduced"); } catch (err) {}
+            applyMotionPreference();
+            showToast(currentlyReduced ? "Full animations enabled." : "Reduced motion enabled. The app will stay calm.", "info");
+        };
+
         window.addEventListener("DOMContentLoaded", () => {
             initMotionEffects();
+            applyMotionPreference();
             if (currentTheme === "light") {
                 document.body.classList.add("light-theme");
             }
@@ -3987,8 +4084,7 @@ HTML_TEMPLATE = r"""
             target.style.animation = "";
             const scroller = document.querySelector(".main-content");
             if (scroller) {
-                const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-                scroller.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+                scroller.scrollTo({ top: 0, behavior: motionIsReduced() ? "auto" : "smooth" });
             }
             document.querySelectorAll(".nav-item").forEach(el => el.classList.remove("active"));
             if (btnElement) btnElement.classList.add("active");

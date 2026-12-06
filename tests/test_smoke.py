@@ -197,6 +197,8 @@ def test_landing_and_app_pages(client):
     assert "Contact us" in page
     assert "Do you have over 100 employees in your workspace?" in page
     assert "taskofeedback@gmail.com" in page
+    assert 'id="motionToggle"' in page
+    assert "Reduced motion" in page
 
 
 def test_ceo_can_create_workspace_and_task(client):
