@@ -3635,7 +3635,7 @@ HTML_TEMPLATE = r"""
         document.addEventListener("keydown", ensureAudio);
 
         function playChime(kind = "notification") {
-            if (soundMuted || document.hidden || motionIsReduced()) return;
+            if (soundMuted || document.hidden) return;
             const now = Date.now();
             if (now - lastChimeAt < 700) return;
             const ctx = ensureAudio();
