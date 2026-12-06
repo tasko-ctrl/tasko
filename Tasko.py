@@ -8955,7 +8955,7 @@ def _verify_payu_reply(fields):
         )
         if payu_error:
             return (f"PayU rejected the payment before creating a transaction: "
-                    f"{payu_error} No money was deducted; please try again.")
+                    f"{payu_error} No transaction was created; please try again.")
         return (f"PayU reply is missing txnid "
                 f"(fields: {','.join(sorted(fields.keys()))[:180] or 'none'}).")
     if not str(fields.get("hash") or "").strip():

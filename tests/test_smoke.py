@@ -1046,7 +1046,7 @@ def test_payu_error_only_callback_surfaces_payu_error(client):
     assert response.status_code == 400
     body = response.get_data(as_text=True)
     assert "Invalid merchant key or salt" in body
-    assert "No money was deducted" in body
+    assert "No transaction was created" in body
 
 
 def test_payu_success_callback_accepts_query_string(client):
