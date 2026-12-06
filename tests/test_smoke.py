@@ -9,6 +9,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+from urllib.parse import urlencode
 
 DATA_DIR = tempfile.mkdtemp(prefix="tasko_test_")
 os.environ["DATA_DIR"] = DATA_DIR
@@ -1021,6 +1022,16 @@ def test_payu_convenience_fee_total_is_accepted(client):
     fields["hash"] = payu_reverse_hash(fields)
     delivered = client.post("/api/payu/webhook", data=fields)
     assert delivered.status_code == 200, delivered.data
+    assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is True
+
+
+def test_payu_success_callback_accepts_query_string(client):
+    ceo = signup(client, "QueryPay", "querypay@flow.test", company_name="Query Pay")
+    checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
+    fields = payu_reply(checkout)
+    response = client.get(f"/api/payu/success?{urlencode(fields)}")
+    assert response.status_code == 303
+    assert "flow=success" in response.headers["Location"]
     assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is True
 
 

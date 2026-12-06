@@ -8592,17 +8592,27 @@ PAYU_FAILURE_STATUSES = {
 
 
 def _payu_callback_fields():
-    """Collect PayU's reply from a form POST (browser redirect) or a JSON webhook."""
+    """Collect PayU's reply from form POST, query string or a JSON webhook."""
     fields = {}
+    for key, value in request.args.items():
+        fields[str(key)] = str(value)
     for key, value in request.form.items():
         fields[str(key)] = str(value)
     body = request.get_json(silent=True)
     if isinstance(body, dict):
-        if isinstance(body.get("data"), dict):
-            body = body["data"]
+        for container in ("data", "payload"):
+            if isinstance(body.get(container), dict):
+                body = body[container]
+                break
         for key, value in body.items():
             if isinstance(value, (str, int, float, bool)):
                 fields.setdefault(str(key), str(value))
+    # A few PayU/partner payloads use a slightly different txnid spelling.
+    if not str(fields.get("txnid") or "").strip():
+        for alias in ("txn_id", "txnId", "transaction_id", "transactionId"):
+            if str(fields.get(alias) or "").strip():
+                fields["txnid"] = fields[alias]
+                break
     return fields
 
 
@@ -8643,6 +8653,11 @@ def _verify_payu_reply(fields):
     # Normalize the field so the reverse hash uses exactly the same key string.
     fields["key"] = received_key
     if not str(fields.get("txnid") or "").strip():
+        app.logger.warning(
+            "PayU reply missing txnid: content_type=%r form_keys=%s arg_keys=%s json=%s",
+            request.content_type, sorted(request.form.keys()), sorted(request.args.keys()),
+            bool(request.get_json(silent=True))
+        )
         return "PayU reply is missing txnid."
     if not str(fields.get("hash") or "").strip():
         return "PayU reply is missing the hash."
