@@ -1,5 +1,6 @@
 import base64
 import binascii
+import csv
 import datetime
 import hashlib
 import hmac
@@ -127,8 +128,19 @@ GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip() or None
 GEMINI_MODELS = [m.strip() for m in os.environ.get("GEMINI_MODEL", "").split(",") if m.strip()]
 GEMINI_FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
 GEMINI_MODELS = list(dict.fromkeys(GEMINI_MODELS + GEMINI_FALLBACK_MODELS))
+# Per-request and overall deadlines. Without these a slow Gemini call can hold a
+# gunicorn thread until the 180s worker timeout.
+AI_TIMEOUT_MS = 25000
+AI_TOTAL_TIMEOUT_SECONDS = 45
+try:
+    AI_TIMEOUT_MS = max(5000, int(os.environ.get("AI_TIMEOUT_MS", "25000")))
+    AI_TOTAL_TIMEOUT_SECONDS = max(10, int(os.environ.get("AI_TOTAL_TIMEOUT_SECONDS", "45")))
+except ValueError:
+    pass
 
-client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+client = (genai.Client(api_key=GEMINI_API_KEY,
+                       http_options=types.HttpOptions(timeout=AI_TIMEOUT_MS))
+          if GEMINI_API_KEY else None)
 
 # "Daily" routines reset at midnight in THIS timezone. Change with an APP_TIMEZONE variable if needed.
 APP_TIMEZONE_NAME = os.environ.get("APP_TIMEZONE", "Asia/Kolkata")
@@ -507,6 +519,8 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_sms_log_ts ON sms_log (ts);
             CREATE INDEX IF NOT EXISTS idx_users_company ON users (company_id);
             CREATE INDEX IF NOT EXISTS idx_tasks_company ON tasks (company_id, id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_company_assignee ON tasks (company_id, assigned_to, id);
+            CREATE INDEX IF NOT EXISTS idx_routines_company_assignee ON routines (company_id, assigned_to);
             CREATE INDEX IF NOT EXISTS idx_routines_company ON routines (company_id);
             CREATE INDEX IF NOT EXISTS idx_history_company ON history (company_id, id);
             CREATE INDEX IF NOT EXISTS idx_messages_company ON messages (company_id, id);
@@ -659,6 +673,71 @@ def init_db():
 
 
 init_db()
+
+# ---------------------------------------------------------------------------
+# Local rolling backups
+# ---------------------------------------------------------------------------
+BACKUP_DIR = os.path.join(DATA_DIR, "backups")
+_backup_lock = threading.Lock()
+
+
+def create_db_backup(force=False):
+    """Create an atomic SQLite backup; keep the last 7. Returns the path or None."""
+    if not os.path.exists(DB_PATH):
+        return None
+    with _backup_lock:
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        existing = sorted(
+            (os.path.join(BACKUP_DIR, name) for name in os.listdir(BACKUP_DIR)
+             if name.startswith("tasko-") and name.endswith(".db")),
+            key=os.path.getmtime,
+        )
+        if existing and not force and time.time() - os.path.getmtime(existing[-1]) < 20 * 3600:
+            return existing[-1]
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = os.path.join(BACKUP_DIR, f"tasko-{stamp}.db")
+        temp = os.path.join(BACKUP_DIR, f".tmp-{os.getpid()}-{stamp}.db")
+        try:
+            source = sqlite3.connect(DB_PATH, timeout=30)
+            destination = sqlite3.connect(temp)
+            try:
+                source.backup(destination)
+            finally:
+                destination.close()
+                source.close()
+            os.replace(temp, target)
+        except Exception:
+            app.logger.exception("Database backup failed")
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
+            return None
+        backups = sorted(
+            (os.path.join(BACKUP_DIR, name) for name in os.listdir(BACKUP_DIR)
+             if name.startswith("tasko-") and name.endswith(".db")),
+            key=os.path.getmtime,
+        )
+        for old in backups[:-7]:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+        app.logger.info("Database backup created: %s", target)
+        return target
+
+
+def _backup_worker():
+    while True:
+        try:
+            create_db_backup()
+        except Exception:
+            app.logger.exception("Backup worker failed")
+        time.sleep(6 * 3600)
+
+
+if os.environ.get("TASKO_BACKUP_DISABLED") != "1":
+    threading.Thread(target=_backup_worker, name="tasko-backup", daemon=True).start()
 
 
 
@@ -1167,27 +1246,34 @@ def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, pr
 
 
 def get_workspace_teams(conn, company_id):
-    """Teams with their manager and approved members, ready for the JSON API."""
-    teams = []
+    """Teams with their manager and approved members, ready for the JSON API.
+
+    All members are fetched in one query instead of one query per team.
+    """
+    company_id = str(company_id)
     rows = conn.execute(
         "SELECT * FROM teams WHERE company_id = ? ORDER BY name COLLATE NOCASE",
-        (str(company_id),)
+        (company_id,)
     ).fetchall()
-    for row in rows:
-        member_rows = conn.execute(
-            "SELECT u.email, u.name FROM team_members m "
-            "JOIN users u ON u.email = m.employee_email "
-            "WHERE m.team_id = ? AND m.company_id = ? AND u.status = 'Approved' "
-            "ORDER BY u.name COLLATE NOCASE",
-            (row["id"], str(company_id))
-        ).fetchall()
-        teams.append({
-            "id": int(row["id"]),
-            "name": row["name"],
-            "manager_email": row["manager_email"] or "",
-            "members": [{"email": r["email"], "name": r["name"]} for r in member_rows],
-        })
-    return teams
+    member_rows = conn.execute(
+        "SELECT m.team_id, u.email, u.name FROM team_members m "
+        "JOIN users u ON u.email = m.employee_email "
+        "JOIN teams t ON t.id = m.team_id "
+        "WHERE m.company_id = ? AND t.company_id = ? AND u.status = 'Approved' "
+        "ORDER BY u.name COLLATE NOCASE",
+        (company_id, company_id)
+    ).fetchall()
+    members_by_team = {}
+    for member in member_rows:
+        members_by_team.setdefault(int(member["team_id"]), []).append(
+            {"email": member["email"], "name": member["name"]}
+        )
+    return [{
+        "id": int(row["id"]),
+        "name": row["name"],
+        "manager_email": row["manager_email"] or "",
+        "members": members_by_team.get(int(row["id"]), []),
+    } for row in rows]
 
 
 def create_flow_checkout(conn, user, billing_mode, headcount_tier, requested_limit=None):
@@ -1654,6 +1740,10 @@ def add_security_headers(response):
     # Never cache the app shell (stale JS after a deploy), admin pages or API responses.
     if request.path == "/app" or request.path.startswith(("/api/", "/admin")):
         response.headers["Cache-Control"] = "no-store"
+    # /api/data is user-scoped and private, but it is safe to revalidate with ETag.
+    if request.path == "/api/data":
+        response.headers["Cache-Control"] = "private, no-cache"
+        response.headers["Vary"] = "Authorization"
     return response
 
 
@@ -1682,7 +1772,19 @@ def _log_slow_or_payment_requests(response):
 
 @app.route("/healthz")
 def healthz():
-    """Tiny endpoint for Railway health checks - does NOT touch the database."""
+    """Readiness probe: verifies the SQLite volume is readable, then reports OK."""
+    try:
+        with get_db() as conn:
+            conn.execute("SELECT 1").fetchone()
+    except Exception:
+        app.logger.exception("Health check failed")
+        return jsonify({"ok": False, "database": "unavailable"}), 503
+    return jsonify({"ok": True, "database": "ok"})
+
+
+@app.route("/livez")
+def livez():
+    """Liveness probe: process is running; does not depend on the database."""
     return jsonify({"ok": True})
 
 
@@ -1736,6 +1838,7 @@ HTML_TEMPLATE = r"""
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Tasko - Workspace Manager</title>
     <script>
         // Apply the saved motion preference before the first paint to avoid a flash.
@@ -1753,6 +1856,7 @@ HTML_TEMPLATE = r"""
     
 
     <style>
+        *, *::before, *::after { box-sizing: border-box; }
         :root {
             --bg-color: #07090e;
             --sidebar-bg: #0b0f17;
@@ -2517,7 +2621,7 @@ HTML_TEMPLATE = r"""
 </head>
 <body>
     <div id="cursorGlow" aria-hidden="true"></div>
-    <div id="toastContainer"></div>
+    <div id="toastContainer" aria-live="polite" aria-atomic="true" role="status"></div>
     <div id="appScrollProgress"></div>
     <div id="globalLoader">
         <div class="spinner-ring"></div>
@@ -2624,8 +2728,8 @@ HTML_TEMPLATE = r"""
         </div>
     </div>
 
-    <div id="authContainer" style="width:100%; height:100vh; display:flex; align-items:center; justify-content:center; background:var(--bg-color); position: relative; z-index: 5;">
-        <div class="card" style="width: 100%; max-width: 420px; margin: 0; animation: fadeInScale 0.5s var(--ease-out-expo);">
+    <div id="authContainer" style="width:100%; min-height:100dvh; display:flex; align-items:center; justify-content:center; background:var(--bg-color); position: relative; z-index: 5; padding:20px; box-sizing:border-box;">
+        <div class="card" style="width: min(100%, 420px); margin: 0; animation: fadeInScale 0.5s var(--ease-out-expo);">
             <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:28px;">
                 <div style="display:flex; align-items:center; gap:12px;">
                     <div style="width:10px; height:10px; background:var(--accent); border-radius:50%; box-shadow: 0 0 16px var(--accent); animation: pulseGlow 2s infinite;"></div>
@@ -3049,6 +3153,10 @@ HTML_TEMPLATE = r"""
                             <tr><td colspan="2" style="color:var(--subtext);">No history recorded yet.</td></tr>
                         </tbody>
                     </table>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:14px;">
+                        <button type="button" id="loadOlderHistoryBtn" onclick="loadOlderHistory()" style="width:auto; padding:8px 16px;">Load older entries</button>
+                        <button type="button" onclick="exportHistory()" style="width:auto; padding:8px 16px; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none;">Export CSV</button>
+                    </div>
                 </div>
             </div>
 
@@ -3074,7 +3182,8 @@ HTML_TEMPLATE = r"""
                         <label style="font-size:0.85em; color:var(--subtext);">People limit</label>
                         <p style="font-size:0.82em; color:var(--subtext); margin:6px 0 10px; line-height:1.6;">
                             How many people this workspace can hold. New employees are refused when it is full.
-                            Increasing it beyond your paid Flow plan asks you to upgrade.
+                            Increasing it beyond your paid Flow plan is still saved; Flow billing may then
+                            ask you to upgrade.
                         </p>
                         <div style="display:flex; gap:12px;">
                             <input type="number" id="settingsCompanySize" min="1" max="100000" step="1">
@@ -3151,7 +3260,7 @@ HTML_TEMPLATE = r"""
     </div>
 
     <div id="notifOverlay" class="notif-overlay" onclick="closeNotifications()"></div>
-    <aside id="notifDrawer" class="notif-drawer" aria-label="Notification Center" aria-hidden="true">
+    <aside id="notifDrawer" class="notif-drawer" role="dialog" aria-modal="true" aria-label="Notification Center" aria-hidden="true">
         <div class="notif-head">
             <h3>Notifications</h3>
             <div class="notif-head-actions">
@@ -3187,6 +3296,9 @@ HTML_TEMPLATE = r"""
         let selectedProofFiles = {};
         let cachedTasks = [];
         let cachedEmployees = [];
+        let historyTopId = null;
+        let historyOldestId = null;
+        let historyHasMore = false;
         let lastDataSignature = "";
         let currentTaskView = "list";
         let uiLocked = false;
@@ -3364,24 +3476,59 @@ HTML_TEMPLATE = r"""
             }
         }
 
+        let notifReturnFocus = null;
+
         window.openNotifications = function() {
             const drawer = document.getElementById("notifDrawer");
             const overlay = document.getElementById("notifOverlay");
             if (!drawer || !overlay) return;
+            notifReturnFocus = document.activeElement;
             drawer.classList.add("active");
             overlay.classList.add("active");
             drawer.setAttribute("aria-hidden", "false");
             loadNotifications();
+            setTimeout(() => {
+                const closeBtn = drawer.querySelector(".notif-close");
+                if (closeBtn) closeBtn.focus();
+            }, 0);
         };
 
         window.closeNotifications = function() {
             const drawer = document.getElementById("notifDrawer");
             const overlay = document.getElementById("notifOverlay");
             if (!drawer || !overlay) return;
+            const wasOpen = drawer.classList.contains("active");
             drawer.classList.remove("active");
             overlay.classList.remove("active");
             drawer.setAttribute("aria-hidden", "true");
+            if (wasOpen && notifReturnFocus && document.contains(notifReturnFocus)) {
+                notifReturnFocus.focus();
+            }
+            notifReturnFocus = null;
         };
+
+        document.addEventListener("keydown", function(event) {
+            const drawer = document.getElementById("notifDrawer");
+            const isOpen = drawer && drawer.classList.contains("active");
+            if (event.key === "Escape") {
+                closeNotifications();
+                return;
+            }
+            if (event.key !== "Tab" || !isOpen) return;
+            const focusable = Array.from(drawer.querySelectorAll(
+                'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+            )).filter(el => !el.disabled && el.offsetParent !== null);
+            if (!focusable.length) return;
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+            }
+        });
 
         window.markNotificationRead = async function(notificationId) {
             try {
@@ -4271,6 +4418,9 @@ HTML_TEMPLATE = r"""
 
         window.logout = function() {
             currentUser = null;
+            historyTopId = null;
+            historyOldestId = null;
+            historyHasMore = false;
             authToken = null;
             lastDataSignature = "";
             lastChatId = 0;
@@ -5803,15 +5953,77 @@ HTML_TEMPLATE = r"""
                     }
 
                     const historyBody = document.getElementById("historyTableBody");
-                    historyBody.innerHTML = data.history.length === 0
-                        ? `<tr><td colspan="2" style="color:var(--subtext);">No history recorded yet.</td></tr>`
-                        : data.history.map(h => `<tr><td style="color:var(--subtext); width:150px;">${escapeHtml(h.time)}</td><td>${escapeHtml(h.action)}</td></tr>`).join("");
+                    const historyRows = data.history || [];
+                    const historyRowHtml = (h) => `<tr><td style="color:var(--subtext); width:150px;">${escapeHtml(h.time)}</td><td>${escapeHtml(h.action)}</td></tr>`;
+                    if (historyTopId === null) {
+                        historyBody.innerHTML = historyRows.length === 0
+                            ? `<tr><td colspan="2" style="color:var(--subtext);">No history recorded yet.</td></tr>`
+                            : historyRows.map(historyRowHtml).join("");
+                        historyTopId = historyRows[0] ? historyRows[0].id : null;
+                        historyOldestId = historyRows[historyRows.length - 1] ? historyRows[historyRows.length - 1].id : null;
+                        historyHasMore = historyRows.length >= 100;
+                    } else if (historyRows[0] && historyRows[0].id !== historyTopId) {
+                        const freshRows = historyRows.filter(h => h.id > historyTopId);
+                        if (freshRows.length) {
+                            historyBody.insertAdjacentHTML("afterbegin", freshRows.map(historyRowHtml).join(""));
+                        }
+                        historyTopId = historyRows[0].id;
+                    }
+                    const olderBtn = document.getElementById("loadOlderHistoryBtn");
+                    if (olderBtn) olderBtn.disabled = !historyHasMore;
                 }
             } catch (err) {
                 // A temporary network problem must never break the UI.
                 console.log("Dashboard refresh failed:", err);
             }
         }
+
+        window.loadOlderHistory = async function() {
+            if (!historyOldestId) return;
+            const btn = document.getElementById("loadOlderHistoryBtn");
+            if (btn) btn.disabled = true;
+            try {
+                const res = await apiFetch(`/api/history?before=${historyOldestId}&limit=50`);
+                if (!res.ok) {
+                    showToast("Could not load older activity.", "error");
+                    return;
+                }
+                const data = await res.json();
+                const body = document.getElementById("historyTableBody");
+                if (body && data.history.length) {
+                    body.insertAdjacentHTML("beforeend", data.history.map(h =>
+                        `<tr><td style="color:var(--subtext); width:150px;">${escapeHtml(h.time)}</td><td>${escapeHtml(h.action)}</td></tr>`
+                    ).join(""));
+                    historyOldestId = data.history[data.history.length - 1].id;
+                }
+                historyHasMore = !!data.has_more;
+                if (btn) btn.disabled = !historyHasMore;
+            } catch (err) {
+                showToast("Could not load older activity.", "error");
+            }
+        };
+
+        window.exportHistory = async function() {
+            try {
+                const res = await apiFetch("/api/history/export");
+                if (!res.ok) {
+                    showToast("Could not export the activity log.", "error");
+                    return;
+                }
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = `tasko-activity-${new Date().toISOString().slice(0, 10)}.csv`;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                URL.revokeObjectURL(url);
+                showToast("Activity log exported.");
+            } catch (err) {
+                showToast("Could not export the activity log.", "error");
+            }
+        };
 
         window.deleteRoutine = async function(routineId) {
             if (!isFlowActive()) {
@@ -6368,7 +6580,7 @@ DEMO_HTML = r"""<!DOCTYPE html>
   </aside>
   <main class="main">
     <div class="top">
-      <div><h1>Good afternoon, Alex</h1><div class="date" id="demoDate">Monday · 10 people · 12 tasks today</div></div>
+      <div><h1 id="demoGreeting">Good afternoon, Alex</h1><div class="date" id="demoDate">Monday · 10 people · 12 tasks today</div></div>
       <div class="spacer"></div>
       <span class="pill flow">● Flow active</span>
       <span class="pill">Demo workspace</span>
@@ -6447,6 +6659,9 @@ DEMO_HTML = r"""<!DOCTYPE html>
   document.getElementById('demoDate').textContent =
     new Date().toLocaleDateString([], { weekday:'long', day:'numeric', month:'short' }) +
     ' · 10 people · 12 tasks today';
+  const hour = new Date().getHours();
+  document.getElementById('demoGreeting').textContent =
+    (hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening') + ', Alex';
 </script>
 </body>
 </html>"""
@@ -6766,6 +6981,7 @@ def render_admin_page(title, content, script=""):
             <div class="nav-links">
                 <a href="/admin/analytics" class="{'active' if title.startswith('Analytics') else ''}">Analytics</a>
                 <a href="/admin/commands" class="{'active' if title.startswith('Universal') else ''}">Universal Commands</a>
+                <a href="/admin/backup">Download backup</a>
                 <a href="/app">Open app</a>
                 <a href="/admin/lock">Lock this PC</a>
             </div>
@@ -6816,6 +7032,9 @@ def admin_unlock():
     if not token:
         return render_admin_unlock_form()
 
+    if is_rate_limited("admin_unlock", request.remote_addr or "unknown", 20, 600):
+        app.logger.warning("Admin unlock rate-limited for %s", request.remote_addr or "unknown")
+        abort(404)
     try:
         token_ok = hmac.compare_digest(token, ADMIN_DEVICE_SECRET)
     except TypeError:
@@ -6825,9 +7044,6 @@ def admin_unlock():
             "Admin unlock rejected from %s: token length %d vs configured length %d",
             request.remote_addr or "unknown", len(token), len(ADMIN_DEVICE_SECRET)
         )
-        abort(404)
-    if is_rate_limited("admin_unlock", request.remote_addr or "unknown", 20, 600):
-        app.logger.warning("Admin unlock rate-limited for %s", request.remote_addr or "unknown")
         abort(404)
 
     app.logger.info("Admin PC authorized from %s", request.remote_addr or "unknown")
@@ -7026,6 +7242,16 @@ def _render_command_history(rows):
         "<th>Reach</th><th>Sent</th><th>Status</th><th></th></tr></thead><tbody>"
         + "".join(body) + "</tbody></table>"
     )
+
+
+@app.route("/admin/backup")
+@require_admin_device
+def admin_backup():
+    """Download the newest rolling SQLite backup (admin-device protected)."""
+    path = create_db_backup()
+    if not path or not os.path.exists(path):
+        abort(404)
+    return send_file(path, as_attachment=True, download_name=os.path.basename(path))
 
 
 @app.route("/admin/commands")
@@ -7780,10 +8006,26 @@ def get_data():
     sees_all_routines = has_permission(user, "assign_tasks") or has_permission(user, "config_routines")
 
     with get_db() as conn:
-        task_rows = conn.execute("SELECT * FROM tasks WHERE company_id = ? ORDER BY id DESC", (company_id,)).fetchall()
-        tasks = [dict(r) for r in task_rows if sees_all_tasks or r["assigned_to"] == user["name"]]
+        if sees_all_tasks:
+            task_rows = conn.execute(
+                "SELECT * FROM tasks WHERE company_id = ? ORDER BY id DESC", (company_id,)
+            ).fetchall()
+        else:
+            task_rows = conn.execute(
+                "SELECT * FROM tasks WHERE company_id = ? AND assigned_to = ? ORDER BY id DESC",
+                (company_id, user["name"])
+            ).fetchall()
+        tasks = [dict(r) for r in task_rows]
 
-        routine_rows = conn.execute("SELECT * FROM routines WHERE company_id = ?", (company_id,)).fetchall()
+        if sees_all_routines:
+            routine_rows = conn.execute(
+                "SELECT * FROM routines WHERE company_id = ?", (company_id,)
+            ).fetchall()
+        else:
+            routine_rows = conn.execute(
+                "SELECT * FROM routines WHERE company_id = ? AND assigned_to = ?",
+                (company_id, user["name"])
+            ).fetchall()
         logs_rows = conn.execute(
             "SELECT l.routine_id, l.status FROM daily_logs l JOIN routines r ON r.id = l.routine_id "
             "WHERE l.log_date = ? AND r.company_id = ?",
@@ -7793,8 +8035,6 @@ def get_data():
 
         routines = []
         for r in routine_rows:
-            if not (sees_all_routines or r["assigned_to"] == user["name"]):
-                continue
             rd = dict(r)
             rd["today_status"] = logs_map.get(r["id"], "Pending")
             routines.append(rd)
@@ -7815,7 +8055,7 @@ def get_data():
             flow_requests = int(flow_row["c"] or 0)
         teams = get_workspace_teams(conn, company_id)
 
-    return jsonify({
+    payload = {
         "tasks": tasks,
         "routines": routines,
         "history": history,
@@ -7835,7 +8075,68 @@ def get_data():
             "company_name": user["company_name"],
             "phone_verified": user.get("phone_verified", False)
         }
+    }
+    response = jsonify(payload)
+    etag = hashlib.sha256(response.get_data()).hexdigest()
+    response.set_etag(etag)
+    if request.if_none_match and request.if_none_match.contains(etag):
+        not_modified = app.response_class(status=304)
+        not_modified.set_etag(etag)
+        return not_modified
+    return response
+
+
+@app.route("/api/history", methods=["GET"])
+@require_auth
+@require_permission("view_logs")
+def get_history():
+    """Paginated workspace audit log, newest first. Use ?before=<id> for older rows."""
+    user = request.current_user
+    limit = parse_int(request.args.get("limit")) or 50
+    limit = max(1, min(limit, 200))
+    before = parse_int(request.args.get("before"))
+    company_id = str(user["company_id"])
+    params = [company_id]
+    where = "company_id = ?"
+    if before is not None and before > 0:
+        where += " AND id < ?"
+        params.append(before)
+    with get_db() as conn:
+        rows = conn.execute(
+            f"SELECT id, time, action FROM history WHERE {where} ORDER BY id DESC LIMIT ?",
+            (*params, limit + 1)
+        ).fetchall()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    return jsonify({
+        "history": [dict(r) for r in rows],
+        "has_more": has_more,
+        "next_before": rows[-1]["id"] if rows else None,
     })
+
+
+@app.route("/api/history/export", methods=["GET"])
+@require_auth
+@require_permission("view_logs")
+def export_history():
+    """Download the complete workspace audit log as CSV."""
+    user = request.current_user
+    company_id = str(user["company_id"])
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT time, action FROM history WHERE company_id = ? ORDER BY id DESC",
+            (company_id,)
+        ).fetchall()
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Time", "Action"])
+    for row in rows:
+        writer.writerow([row["time"], row["action"]])
+    response = app.response_class(output.getvalue(), mimetype="text/csv")
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="tasko-activity-{now_local().strftime("%Y-%m-%d")}.csv"'
+    )
+    return response
 
 
 @app.route("/api/tasks", methods=["POST"])
@@ -8158,8 +8459,16 @@ def verify_proof():
 
     evaluation = None
     model_retired = True
+    timed_out = False
+    fatal_auth = False
     last_failure = ""
+    deadline = time.monotonic() + AI_TOTAL_TIMEOUT_SECONDS
     for model_name in GEMINI_MODELS:
+        if time.monotonic() >= deadline:
+            timed_out = True
+            last_failure = "total ai deadline exceeded"
+            app.logger.warning("Gemini verification deadline exceeded before model %s", model_name)
+            break
         try:
             response = client.models.generate_content(
                 model=model_name,
@@ -8178,10 +8487,16 @@ def verify_proof():
         except Exception as exc:
             app.logger.exception("Gemini verification failed with model %s", model_name)
             evaluation = None
-            # Remember whether the failure was "this model does not exist any more"
-            # rather than a quota/network problem, so the error message is accurate.
             message = str(exc).lower()
             last_failure = message
+            if any(marker in message for marker in
+                   ("api key", "api_key", "unauthenticated", "permission denied", "forbidden")):
+                fatal_auth = True
+                break
+            if any(marker in message for marker in
+                   ("timeout", "timed out", "deadline", "temporarily unavailable", "unavailable",
+                    "resource exhausted", "rate limit", "429", "500", "502", "503", "504")):
+                timed_out = True
             if not any(
                 marker in message
                 for marker in ("not found", "not_found", "no longer", "unsupported", "does not exist")
@@ -8191,20 +8506,22 @@ def verify_proof():
     if not isinstance(evaluation, dict):
         with get_db() as conn:
             conn.execute("DELETE FROM ai_log WHERE id = ?", (ai_log_id,))
+        if fatal_auth:
+            return jsonify({
+                "error": "AI verification is misconfigured: Gemini rejected the API key. Ask your "
+                         "workspace owner to check GEMINI_API_KEY."
+            }), 503
+        if timed_out:
+            return jsonify({
+                "error": "AI verification took too long or is temporarily unavailable. "
+                         "Please try again in a moment."
+            }), 502
         if model_retired:
             app.logger.error("Every configured Gemini model is unavailable: %s", GEMINI_MODELS)
             return jsonify({
                 "error": "AI verification is unavailable because the configured Gemini model is no "
                          "longer offered. Ask your workspace owner to set GEMINI_MODEL to a current "
                          "model such as gemini-3.5-flash."
-            }), 503
-        if any(
-            marker in last_failure
-            for marker in ("api key", "api_key", "unauthenticated", "permission denied", "forbidden")
-        ):
-            return jsonify({
-                "error": "AI verification is misconfigured: Gemini rejected the API key. Ask your "
-                         "workspace owner to check GEMINI_API_KEY."
             }), 503
         return jsonify({"error": "AI verification is temporarily unavailable. Please try again in a moment."}), 502
 

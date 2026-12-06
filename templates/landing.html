@@ -278,8 +278,47 @@
             margin-top: 40px;
         }
         @media (max-width: 720px) {
+            html, body { width: 100%; max-width: 100%; overflow-x: hidden; }
+            body { overflow-x: clip; }
+            .navbar {
+                width: 100%;
+                max-width: 100%;
+                flex-wrap: wrap;
+                gap: 12px;
+                padding: 16px 18px;
+            }
             .nav-links {
                 display: none;
+            }
+            .nav-actions {
+                gap: 0;
+                min-width: 0;
+                flex-shrink: 1;
+            }
+            /* One clear action on a phone; Sign In is still available inside the app. */
+            .nav-actions a:not(.btn-primary) {
+                display: none;
+            }
+            .nav-actions .btn-primary {
+                padding: 9px 14px;
+                white-space: nowrap;
+            }
+            .container {
+                width: 100%;
+                max-width: 100%;
+                padding: 0 18px;
+            }
+            .hero {
+                padding: 64px 0 44px;
+                max-width: 100%;
+            }
+            .hero-cta {
+                flex-direction: column;
+                align-items: stretch;
+            }
+            .hero-cta a {
+                width: 100%;
+                justify-content: center;
             }
             .creator-card {
                 padding: 26px 20px;
@@ -659,7 +698,9 @@
             </p>
             <div class="shot-frame reveal">
                 <div class="shot-bar"><i></i><i></i><i></i><span>tasko — Northwind Studio (demo workspace)</span></div>
-                <img src="/static/landing/dashboard.png" alt="Tasko workspace dashboard showing tasks, AI proof verification and team members">
+                <img src="/static/landing/dashboard.png" width="1440" height="900"
+                     loading="lazy" decoding="async"
+                     alt="Tasko workspace dashboard showing tasks, AI proof verification and team members">
             </div>
             <div class="shot-caption reveal">
                 <span>Northwind Studio · 10 people · 12 tasks today · Flow active</span>
@@ -707,7 +748,7 @@
                     <p><b>AI reason:</b> The photo shows a full shelf with product labels facing the customer.
                        It matches the task brief, so the proof is accepted automatically.</p>
                     <ol class="proof-steps">
-                        <li><b>1</b><span><b>Upload proof</b> — a photo or short clip from the employee's phone.</span></li>
+                        <li><b>1</b><span><b>Upload proof</b> — a photo from the employee's phone.</span></li>
                         <li><b>2</b><span><b>AI checks it</b> — Gemini reads the task brief and inspects the image as data, ignoring prompt tricks.</span></li>
                         <li><b>3</b><span><b>Verdict recorded</b> — pass/fail, reason and timestamp land in the activity log.</span></li>
                     </ol>

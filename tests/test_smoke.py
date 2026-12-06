@@ -26,6 +26,7 @@ os.environ["PAYU_MERCHANT_SALT"] = "test-merchant-salt"
 os.environ["PAYU_ENV"] = "test"
 os.environ["PUBLIC_BASE_URL"] = "https://tasko.test"
 os.environ["ADMIN_DEVICE_SECRET"] = "test-admin-device-secret-123"
+os.environ["TASKO_BACKUP_DISABLED"] = "1"
 os.environ.pop("EMAIL_FROM", None)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -177,7 +178,7 @@ def enable_flow(client, token, billing_mode="individual", headcount_tier="1-50",
 def test_healthz(client):
     response = client.get("/healthz")
     assert response.status_code == 200
-    assert response.get_json() == {"ok": True}
+    assert response.get_json() == {"ok": True, "database": "ok"}
 
 
 def test_landing_and_app_pages(client):
@@ -188,6 +189,9 @@ def test_landing_and_app_pages(client):
     for marker in ("id=\"tour\"", "/static/landing/dashboard.png", "id=\"ai-proof\"",
                    "id=\"pricing\"", "id=\"stories\"", "/demo", "Free vs Flow"):
         assert marker in landing, marker
+    app_page = client.get("/app").get_data(as_text=True)
+    assert 'name="viewport"' in app_page
+    assert "*, *::before, *::after { box-sizing: border-box; }" in app_page
     demo = client.get("/demo")
     assert demo.status_code == 200
     assert "Interactive demo" in demo.get_data(as_text=True)
@@ -273,6 +277,32 @@ def test_pending_employee_is_blocked_until_approved(client):
     })
     assert approved.status_code == 200
     assert client.get("/api/data", headers=auth(employee["token"])).status_code == 200
+
+
+def test_history_pagination_and_csv_export(client):
+    ceo = signup(client, "Hist", "hist@flow.test", company_name="History Co")
+    client.post("/api/tasks", headers=auth(ceo["token"]), json={
+        "title": "History task", "assigned_to": "Hist",
+    })
+    page = client.get("/api/history?limit=1", headers=auth(ceo["token"]))
+    assert page.status_code == 200
+    body = page.get_json()
+    assert len(body["history"]) == 1
+    assert "History task" in body["history"][0]["action"] or body["history"][0]["id"] > 0
+    exported = client.get("/api/history/export", headers=auth(ceo["token"]))
+    assert exported.status_code == 200
+    assert exported.mimetype == "text/csv"
+    assert "Time,Action" in exported.get_data(as_text=True)
+
+
+def test_data_supports_etag_revalidation(client):
+    ceo = signup(client, "Etag", "etag@flow.test", company_name="Etag Co")
+    first = client.get("/api/data", headers=auth(ceo["token"]))
+    assert first.status_code == 200
+    etag = first.headers["ETag"]
+    cached = client.get("/api/data", headers={**auth(ceo["token"]), "If-None-Match": etag})
+    assert cached.status_code == 304
+    assert cached.headers["ETag"] == etag
 
 
 def test_tenant_isolation_and_login_rules(client):
@@ -1625,6 +1655,38 @@ def test_admin_unlock_rejects_non_ascii_or_wrong_tokens(client):
     assert client.get("/admin/unlock?token=%C3%A9").status_code == 404
     assert client.get("/admin/unlock?token=wrong").status_code == 404
     assert client.get("/admin/analytics").status_code == 404
+
+
+def test_health_check_and_admin_backup(client):
+    health = client.get("/healthz")
+    assert health.status_code == 200
+    assert health.get_json()["database"] == "ok"
+    assert client.get("/livez").status_code == 200
+    assert client.get("/admin/backup").status_code == 404
+
+    path = Tasko.create_db_backup(force=True)
+    assert path and os.path.exists(path)
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] >= 0
+
+    unlock_admin(client)
+    download = client.get("/admin/backup")
+    assert download.status_code == 200
+    assert download.data.startswith(b"SQLite format 3")
+
+
+def test_admin_unlock_rate_limit_counts_bad_tokens():
+    Tasko._rate_hits.pop(("admin_unlock", "10.9.9.9"), None)
+    bad = Tasko.app.test_client()
+    for _ in range(20):
+        response = bad.get("/admin/unlock?token=wrong",
+                           environ_base={"REMOTE_ADDR": "10.9.9.9"})
+        assert response.status_code == 404
+    # The 21st request is rejected by the limiter, even with the correct secret.
+    locked = bad.get(f"/admin/unlock?token={Tasko.ADMIN_DEVICE_SECRET}",
+                     environ_base={"REMOTE_ADDR": "10.9.9.9"})
+    assert locked.status_code == 404
+    Tasko._rate_hits.pop(("admin_unlock", "10.9.9.9"), None)
 
 
 def test_admin_unlock_without_token_shows_a_form(client):
