@@ -107,10 +107,17 @@ SECRET_KEY = load_secret_key()
 # Set ADMIN_DEVICE_SECRET to a long random string in Railway. When it is empty the
 # whole /admin/* area is disabled and answers 404, so it cannot be discovered.
 ADMIN_DEVICE_SECRET = (os.environ.get("ADMIN_DEVICE_SECRET") or "").strip()
+if (len(ADMIN_DEVICE_SECRET) >= 2
+        and ADMIN_DEVICE_SECRET[0] == ADMIN_DEVICE_SECRET[-1]
+        and ADMIN_DEVICE_SECRET[0] in ("'", '"')):
+    # Tolerate a value pasted into Railway with surrounding quotes.
+    ADMIN_DEVICE_SECRET = ADMIN_DEVICE_SECRET[1:-1].strip()
 ADMIN_COOKIE_NAME = "tasko_admin_device"
 ADMIN_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
 # Signed with SECRET_KEY, so rotating SECRET_KEY invalidates every admin PC.
 _admin_device_serializer = URLSafeTimedSerializer(SECRET_KEY, salt="tasko-admin-device-v1")
+print("Admin console: ENABLED" if ADMIN_DEVICE_SECRET
+      else "Admin console: DISABLED (ADMIN_DEVICE_SECRET is not set)", flush=True)
 
 GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip() or None
 
@@ -6352,20 +6359,54 @@ def format_admin_time(epoch):
     return datetime.datetime.fromtimestamp(int(epoch), APP_TZ).strftime("%d %b %Y, %H:%M")
 
 
-@app.route("/admin/unlock", methods=["GET", "POST"])
+def render_admin_unlock_form():
+    content = """
+    <h1>Admin unlock</h1>
+    <p class="sub">Enter the exact <b>ADMIN_DEVICE_SECRET</b> configured in Railway.
+       This authorizes only this browser/PC for one year.</p>
+    <div class="panel">
+        <form class="stack" method="post" action="/admin/unlock">
+            <label class="field">Device token
+                <input type="password" name="token" autocomplete="off" autofocus required
+                       placeholder="ADMIN_DEVICE_SECRET">
+            </label>
+            <div><button type="submit">Unlock this PC</button></div>
+        </form>
+    </div>
+    <p class="sub">A wrong token intentionally returns “Not found”. If this page is a 404,
+       the secret is not set in the running Railway deployment yet.</p>
+    """
+    return render_admin_page("Admin unlock", content)
+
+
+@app.route("/admin/unlock", methods=["GET", "POST"], strict_slashes=False)
 def admin_unlock():
-    """One-time device authorization. Without the exact secret this route is a 404."""
+    """One-time device authorization. A wrong token is always a 404."""
     if not ADMIN_DEVICE_SECRET:
+        app.logger.warning("Admin unlock attempted but ADMIN_DEVICE_SECRET is empty")
         abort(404)
-    token = request.values.get("token", "")
+
+    token = str(request.values.get("token", "") or "").strip()
+    if (len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"')):
+        token = token[1:-1].strip()
+    if not token:
+        return render_admin_unlock_form()
+
     try:
-        token_ok = bool(token) and hmac.compare_digest(str(token), ADMIN_DEVICE_SECRET)
+        token_ok = hmac.compare_digest(token, ADMIN_DEVICE_SECRET)
     except TypeError:
         token_ok = False
     if not token_ok:
+        app.logger.warning(
+            "Admin unlock rejected from %s: token length %d vs configured length %d",
+            request.remote_addr or "unknown", len(token), len(ADMIN_DEVICE_SECRET)
+        )
         abort(404)
-    if is_rate_limited("admin_unlock", request.remote_addr or "unknown", 10, 600):
+    if is_rate_limited("admin_unlock", request.remote_addr or "unknown", 20, 600):
+        app.logger.warning("Admin unlock rate-limited for %s", request.remote_addr or "unknown")
         abort(404)
+
+    app.logger.info("Admin PC authorized from %s", request.remote_addr or "unknown")
     response = redirect(url_for("admin_analytics"))
     fingerprint = hashlib.sha256(ADMIN_DEVICE_SECRET.encode("utf-8")).hexdigest()[:16]
     response.set_cookie(

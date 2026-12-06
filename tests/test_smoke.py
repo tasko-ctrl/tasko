@@ -1563,6 +1563,14 @@ def test_admin_unlock_rejects_non_ascii_or_wrong_tokens(client):
     assert client.get("/admin/analytics").status_code == 404
 
 
+def test_admin_unlock_without_token_shows_a_form(client):
+    page = client.get("/admin/unlock")
+    assert page.status_code == 200
+    assert "Admin unlock" in page.get_data(as_text=True)
+    # Trailing slash should work too instead of a confusing 404.
+    assert client.get("/admin/unlock/").status_code == 200
+
+
 def test_admin_unlock_sets_a_long_lived_pc_cookie_and_can_be_locked(client):
     unlock = unlock_admin(client)
     cookie = unlock.headers.get("Set-Cookie", "")
