@@ -1024,6 +1024,26 @@ def test_payu_convenience_fee_total_is_accepted(client):
     assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is True
 
 
+def test_payu_reply_without_key_field_is_still_hash_verified(client):
+    """PayU sometimes omits `key`; the salt-based reverse hash is still proof."""
+    ceo = signup(client, "NoKeyPay", "nokeypay@flow.test", company_name="No Key Pay")
+    checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
+    fields = payu_reply(checkout)
+    fields.pop("key")
+    delivered = client.post("/api/payu/webhook", data=fields)
+    assert delivered.status_code == 200, delivered.data
+    assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is True
+
+
+def test_payu_reply_with_padded_key_is_accepted(client):
+    ceo = signup(client, "PadKeyPay", "padkeypay@flow.test", company_name="Pad Key Pay")
+    checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
+    fields = payu_reply(checkout)
+    fields["key"] = "  " + fields["key"] + "  "
+    delivered = client.post("/api/payu/webhook", data=fields)
+    assert delivered.status_code == 200, delivered.data
+
+
 def test_payu_json_webhook_is_accepted(client):
     """PayU docs disagree on form vs JSON webhooks, so both are supported."""
     ceo = signup(client, "JsonPay", "jsonpay@flow.test", company_name="Json Pay")

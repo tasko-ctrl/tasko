@@ -8484,9 +8484,29 @@ def _verify_payu_reply(fields):
     config_error = payu_config_error()
     if config_error:
         return config_error
-    received_key = str(fields.get("key") or "")
-    if not _hashes_equal(received_key, PAYU_MERCHANT_KEY):
-        return "PayU reply used a different merchant key."
+    received_key = str(fields.get("key") or "").strip()
+    if (len(received_key) >= 2 and received_key[0] == received_key[-1]
+            and received_key[0] in ("'", '"')):
+        received_key = received_key[1:-1].strip()
+    if not received_key:
+        # Some PayU replies omit the key field even though the reverse hash still
+        # uses the merchant key. Substitute the configured key (the salt-based
+        # hash still has to verify), instead of rejecting a real payment.
+        app.logger.warning("PayU reply omitted key; using configured key for txnid=%r",
+                           fields.get("txnid"))
+        fields["key"] = PAYU_MERCHANT_KEY
+        received_key = PAYU_MERCHANT_KEY
+    elif not _hashes_equal(received_key, PAYU_MERCHANT_KEY):
+        app.logger.warning(
+            "PayU merchant key mismatch: received_prefix=%r received_length=%d "
+            "configured_prefix=%r configured_length=%d txnid=%r",
+            received_key[:6], len(received_key), PAYU_MERCHANT_KEY[:6],
+            len(PAYU_MERCHANT_KEY), fields.get("txnid")
+        )
+        return (f"PayU reply used a different merchant key "
+                f"(received {len(received_key)} chars, configured {len(PAYU_MERCHANT_KEY)}).")
+    # Normalize the field so the reverse hash uses exactly the same key string.
+    fields["key"] = received_key
     if not str(fields.get("txnid") or "").strip():
         return "PayU reply is missing txnid."
     if not str(fields.get("hash") or "").strip():
