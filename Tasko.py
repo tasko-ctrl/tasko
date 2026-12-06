@@ -6264,6 +6264,199 @@ def landing_page():
     return render_template("landing.html")
 
 
+DEMO_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tasko Live Demo - Sample Workspace</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+  :root { --bg:#07090e; --panel:#0f1523; --panel2:#0b111c; --line:#1a2234; --text:#ededef;
+          --sub:#8a95a5; --accent:#5e6ad2; --accent2:#8b5cf6; --green:#34d399; --amber:#fbbf24; --red:#f87171; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  a { color:#8b95f7; text-decoration:none; }
+  .demo-banner { background:linear-gradient(90deg, rgba(94,106,210,.22), rgba(139,92,246,.16)); border-bottom:1px solid var(--line);
+    padding:9px 20px; text-align:center; font-size:.8rem; color:#c7cdff; letter-spacing:.02em; }
+  .shell { display:flex; min-height:calc(100vh - 38px); }
+  .side { width:232px; flex:0 0 232px; border-right:1px solid var(--line); padding:20px 16px; background:var(--panel2); }
+  .brand { display:flex; align-items:center; gap:9px; font-weight:700; margin-bottom:26px; }
+  .brand i { width:9px; height:9px; border-radius:50%; background:var(--accent); box-shadow:0 0 12px var(--accent); }
+  .brand small { color:var(--sub); border:1px solid var(--line); border-radius:999px; padding:2px 7px; font-size:.6rem; }
+  .nav { display:flex; flex-direction:column; gap:4px; }
+  .nav span { padding:9px 11px; border-radius:8px; color:var(--sub); font-size:.83rem; }
+  .nav span.on { background:rgba(94,106,210,.12); color:var(--text); box-shadow:inset 2px 0 0 var(--accent); }
+  .side .who { margin-top:28px; padding-top:14px; border-top:1px solid var(--line); font-size:.78rem; color:var(--sub); }
+  .side .who b { display:block; color:var(--text); font-size:.86rem; margin-bottom:2px; }
+  .main { flex:1; padding:26px 30px 60px; min-width:0; }
+  .top { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:22px; }
+  .top h1 { font-size:1.45rem; margin:0; }
+  .top .date { color:var(--sub); font-size:.8rem; }
+  .top .spacer { flex:1; }
+  .pill { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--line); background:var(--panel);
+    color:var(--sub); border-radius:999px; padding:6px 11px; font-size:.74rem; }
+  .pill.flow { color:var(--green); border-color:rgba(52,211,153,.35); background:rgba(52,211,153,.09); }
+  .bell { width:34px; height:34px; border-radius:10px; border:1px solid var(--line); background:var(--panel);
+    display:flex; align-items:center; justify-content:center; position:relative; }
+  .bell b { position:absolute; top:-5px; right:-5px; width:16px; height:16px; border-radius:50%;
+    background:var(--accent); color:#fff; font-size:.58rem; display:flex; align-items:center; justify-content:center; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:20px; }
+  .stat { background:var(--panel); border:1px solid var(--line); border-radius:13px; padding:14px 16px; }
+  .stat small { color:var(--sub); font-size:.68rem; text-transform:uppercase; letter-spacing:.07em; }
+  .stat b { display:block; font-size:1.45rem; margin-top:4px; }
+  .stat span { color:var(--sub); font-size:.72rem; }
+  .cols { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(280px,.9fr); gap:18px; align-items:start; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:15px; padding:18px; }
+  .card h2 { font-size:.95rem; margin:0 0 4px; }
+  .card .sub { color:var(--sub); font-size:.78rem; margin:0 0 14px; }
+  .filters { display:flex; gap:6px; margin-bottom:13px; flex-wrap:wrap; }
+  .filter { border:1px solid var(--line); background:var(--panel2); color:var(--sub); border-radius:999px;
+    padding:5px 10px; font:inherit; font-size:.72rem; cursor:pointer; }
+  .filter.on { background:rgba(94,106,210,.16); color:var(--text); border-color:rgba(94,106,210,.5); }
+  .task { border:1px solid var(--line); border-radius:11px; padding:12px 13px; margin-bottom:9px; background:var(--panel2);
+    transition:transform .2s, border-color .2s; }
+  .task:hover { transform:translateX(3px); border-color:rgba(94,106,210,.45); }
+  .task .row { display:flex; align-items:center; gap:8px; justify-content:space-between; }
+  .task h3 { font-size:.86rem; margin:0; }
+  .task p { margin:5px 0 0; color:var(--sub); font-size:.75rem; }
+  .badge { font-size:.63rem; border-radius:999px; padding:2px 7px; border:1px solid var(--line); color:var(--sub); }
+  .badge.high { color:#fca5a5; border-color:rgba(248,113,113,.4); background:rgba(248,113,113,.1); }
+  .badge.done { color:var(--green); border-color:rgba(52,211,153,.35); background:rgba(52,211,153,.1); }
+  .badge.pending { color:var(--amber); border-color:rgba(251,191,36,.35); background:rgba(251,191,36,.09); }
+  .badge.ai { color:#a78bfa; border-color:rgba(167,139,250,.4); background:rgba(167,139,250,.1); }
+  .proof { margin-top:14px; }
+  .proof-visual { height:150px; border-radius:11px; border:1px solid var(--line); position:relative; overflow:hidden;
+    background:linear-gradient(145deg,#1d2636,#0d1420 60%,#1a2330); }
+  .proof-visual::before { content:""; position:absolute; left:34px; right:34px; top:34px; bottom:34px;
+    border:2px dashed rgba(148,163,184,.25); border-radius:10px; }
+  .proof-visual .tag { position:absolute; left:14px; top:12px; font-size:.6rem; color:#c7cdff;
+    border:1px solid rgba(94,106,210,.4); background:rgba(94,106,210,.16); border-radius:999px; padding:3px 8px; }
+  .proof-visual .check { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    font-size:2.6rem; color:rgba(52,211,153,.75); text-shadow:0 0 30px rgba(52,211,153,.4); }
+  .verdict { margin-top:11px; border-radius:10px; padding:10px 12px; background:rgba(52,211,153,.08);
+    border:1px solid rgba(52,211,153,.28); }
+  .verdict b { color:var(--green); font-size:.8rem; }
+  .verdict p { margin:4px 0 0; color:#c3cad5; font-size:.76rem; line-height:1.5; }
+  .verdict.fail { background:rgba(248,113,113,.08); border-color:rgba(248,113,113,.3); }
+  .verdict.fail b { color:var(--red); }
+  .run { width:100%; margin-top:11px; border:1px solid rgba(94,106,210,.55); background:rgba(94,106,210,.18);
+    color:#dfe3ff; border-radius:9px; padding:9px; font:inherit; font-size:.78rem; cursor:pointer; }
+  .team { margin-top:14px; display:flex; flex-direction:column; gap:8px; }
+  .member { display:flex; align-items:center; gap:9px; font-size:.78rem; }
+  .avatar { width:26px; height:26px; border-radius:50%; background:linear-gradient(135deg,var(--accent),var(--accent2));
+    display:flex; align-items:center; justify-content:center; font-size:.65rem; font-weight:700; color:#fff; }
+  .member span { color:var(--sub); font-size:.7rem; margin-left:auto; }
+  .cta { margin-top:18px; display:flex; gap:10px; flex-wrap:wrap; }
+  .cta a { border-radius:10px; padding:10px 16px; font-size:.82rem; border:1px solid var(--line); color:var(--text); }
+  .cta a.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .foot { margin-top:26px; color:var(--sub); font-size:.72rem; }
+  @media (max-width:880px) { .side { display:none; } .main { padding:20px; } .cols { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="demo-banner">Interactive demo &nbsp;·&nbsp; sample data only &nbsp;·&nbsp; no sign-up needed</div>
+<div class="shell">
+  <aside class="side">
+    <div class="brand"><i></i>Tasko <small>DEMO</small></div>
+    <div class="nav">
+      <span class="on">Assigned Tasks</span><span>Daily Routines</span><span>Assign Task</span>
+      <span>Set Daily Routines</span><span>Employee Approvals</span><span>Team Chat</span>
+      <span>Teams</span><span>Flow</span><span>Activity Logs</span><span>Settings</span>
+    </div>
+    <div class="who"><b>Alex Morgan</b>CEO · Stance: Operations<br>Northwind Studio</div>
+  </aside>
+  <main class="main">
+    <div class="top">
+      <div><h1>Good afternoon, Alex</h1><div class="date" id="demoDate">Monday · 10 people · 12 tasks today</div></div>
+      <div class="spacer"></div>
+      <span class="pill flow">● Flow active</span>
+      <span class="pill">Demo workspace</span>
+      <span class="bell">🔔<b>2</b></span>
+    </div>
+    <div class="stats">
+      <div class="stat"><small>Tasks today</small><b>12</b><span>4 in progress</span></div>
+      <div class="stat"><small>Awaiting proof</small><b>3</b><span>AI checks pending</span></div>
+      <div class="stat"><small>Team</small><b>10</b><span>2 approvals</span></div>
+      <div class="stat"><small>On-time rate</small><b>92%</b><span>last 30 days</span></div>
+    </div>
+    <div class="cols">
+      <section class="card">
+        <h2>Assigned tasks &amp; routines</h2>
+        <p class="sub">Filter, open a task, or submit proof for AI verification.</p>
+        <div class="filters">
+          <button class="filter on" onclick="filterTasks('all', this)">All</button>
+          <button class="filter" onclick="filterTasks('task', this)">Tasks</button>
+          <button class="filter" onclick="filterTasks('routine', this)">Routines</button>
+        </div>
+        <div id="taskList">
+          <div class="task" data-kind="task"><div class="row"><h3>Publish September campaign</h3><span class="badge high">High</span></div><p>Maya · Due today 6:00 PM · Proof required</p></div>
+          <div class="task" data-kind="routine"><div class="row"><h3>Restock studio supplies</h3><span class="badge pending">Pending</span></div><p>Leo · Daily routine · Resets at midnight</p></div>
+          <div class="task" data-kind="task"><div class="row"><h3>Close shop checklist</h3><span class="badge done">Completed</span></div><p>Priya · AI verified · 2:14 PM</p></div>
+          <div class="task" data-kind="task"><div class="row"><h3>Review client handoff deck</h3><span class="badge ai">AI proof</span></div><p>Sam · Due tomorrow · 18 slides</p></div>
+        </div>
+        <div class="cta"><a class="primary" href="/app">Create your workspace</a><a href="/">Back to site</a></div>
+      </section>
+      <div>
+        <section class="card">
+          <h2>AI proof verification</h2>
+          <p class="sub">Submit a photo. Gemini checks it against the task brief.</p>
+          <div class="proof">
+            <div class="proof-visual"><span class="tag">PROOF · shelf-restock.jpg</span><div class="check" id="proofCheck">✓</div></div>
+            <div class="verdict" id="verdict"><b>✓ Passed</b><p id="verdictText">The shelf is fully stocked and labels face forward. This matches the task brief.</p></div>
+            <button class="run" onclick="runProof()">Run another AI check</button>
+          </div>
+        </section>
+        <section class="card" style="margin-top:16px;">
+          <h2>Team</h2>
+          <p class="sub">10 people · 2 awaiting approval</p>
+          <div class="team">
+            <div class="member"><div class="avatar">M</div>Maya Chen<span>Design</span></div>
+            <div class="member"><div class="avatar">L</div>Leo Park<span>Operations</span></div>
+            <div class="member"><div class="avatar">P</div>Priya Nair<span>Retail</span></div>
+            <div class="member"><div class="avatar">S</div>Sam Rivera<span>Client</span></div>
+          </div>
+        </section>
+      </div>
+    </div>
+    <div class="foot">Demo data is illustrative. The real app stores your workspace privately in your own Railway volume.</div>
+  </main>
+</div>
+<script>
+  function filterTasks(kind, btn) {
+    document.querySelectorAll('.filter').forEach(b => b.classList.remove('on'));
+    btn.classList.add('on');
+    document.querySelectorAll('#taskList .task').forEach(el => {
+      el.style.display = (kind === 'all' || el.dataset.kind === kind) ? '' : 'none';
+    });
+  }
+  let passing = true;
+  function runProof() {
+    passing = !passing;
+    const verdict = document.getElementById('verdict');
+    const text = document.getElementById('verdictText');
+    const check = document.getElementById('proofCheck');
+    verdict.classList.toggle('fail', !passing);
+    verdict.querySelector('b').textContent = passing ? '✓ Passed' : '✕ Failed';
+    text.textContent = passing
+      ? 'The shelf is fully stocked and labels face forward. This matches the task brief.'
+      : 'The photo is too dark to confirm the shelf is stocked. Ask for a clearer proof.';
+    check.textContent = passing ? '✓' : '✕';
+    check.style.color = passing ? 'rgba(52,211,153,.75)' : 'rgba(248,113,113,.75)';
+  }
+  document.getElementById('demoDate').textContent =
+    new Date().toLocaleDateString([], { weekday:'long', day:'numeric', month:'short' }) +
+    ' · 10 people · 12 tasks today';
+</script>
+</body>
+</html>"""
+
+
+@app.route("/demo")
+def demo_page():
+    return render_template_string(DEMO_HTML)
+
+
 @app.route("/app")
 def index():
     return render_template_string(HTML_TEMPLATE)

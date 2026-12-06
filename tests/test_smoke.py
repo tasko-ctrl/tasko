@@ -184,6 +184,17 @@ def test_landing_and_app_pages(client):
     assert client.get("/").status_code == 200
     assert client.get("/app").status_code == 200
     assert client.get("/api/does-not-exist").status_code == 404
+    landing = client.get("/").get_data(as_text=True)
+    for marker in ("id=\"tour\"", "/static/landing/dashboard.png", "id=\"ai-proof\"",
+                   "id=\"pricing\"", "id=\"stories\"", "/demo", "Free vs Flow"):
+        assert marker in landing, marker
+    demo = client.get("/demo")
+    assert demo.status_code == 200
+    assert "Interactive demo" in demo.get_data(as_text=True)
+    assert "AI proof verification" in demo.get_data(as_text=True)
+    shot = client.get("/static/landing/dashboard.png")
+    assert shot.status_code == 200
+    assert shot.mimetype == "image/png"
     # The app ships PayU's hosted-checkout form and no local simulation control.
     page = client.get("/app").get_data(as_text=True)
     assert "startFlowCheckout" in page
