@@ -2401,9 +2401,80 @@ HTML_TEMPLATE = r"""
         .flow-hero { background-size: 180% 180%; animation: gradientShift 9s ease infinite; }
         .flow-feature.unlocked .flow-dot { animation: softGlow 2.2s ease-in-out infinite; }
         .flow-status-badge.active { animation: softGlow 2.6s ease-in-out infinite; }
+
+        /* --- 3D motion layer --- */
+        #cursorGlow {
+            position: fixed; left: 0; top: 0; width: 460px; height: 460px; border-radius: 50%;
+            pointer-events: none; z-index: 1; opacity: 0; filter: blur(14px);
+            background: radial-gradient(circle, rgba(94,106,210,0.20), rgba(139,92,246,0.07) 42%, transparent 68%);
+            transform: translate3d(-50%, -50%, 0); transition: opacity 0.35s var(--ease-out-expo);
+            mix-blend-mode: screen;
+        }
+        body.cursor-active #cursorGlow { opacity: 1; }
+        @media (hover: none), (pointer: coarse) { #cursorGlow { display: none; } }
+
+        .main-content::after {
+            content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+            background-image:
+                linear-gradient(rgba(94, 106, 210, 0.055) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(94, 106, 210, 0.055) 1px, transparent 1px);
+            background-size: 46px 46px;
+            -webkit-mask-image: radial-gradient(circle at 50% 38%, #000 0%, transparent 74%);
+            mask-image: radial-gradient(circle at 50% 38%, #000 0%, transparent 74%);
+            animation: gridDrift 28s linear infinite;
+        }
+        @keyframes gridDrift { to { background-position: 46px 46px, 46px 46px; } }
+
+        @keyframes sectionReveal {
+            from { opacity: 0; transform: translateY(22px) scale(0.985); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .section-view:not(.hidden) { animation: sectionReveal 0.55s var(--ease-out-expo) backwards; }
+
+        .card, .flow-tier, .task-card, .kanban-col, .notif-item {
+            transition: transform 0.18s ease-out, box-shadow 0.3s var(--ease-out-expo),
+                        border-color 0.3s var(--ease-out-expo), background 0.3s;
+        }
+        .card.is-tilting {
+            transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg))
+                       translate3d(0, -2px, 0);
+        }
+        .task-card.is-tilting, .kanban-col.is-tilting, .flow-tier.is-tilting {
+            transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg))
+                       translate3d(0, -3px, 0);
+        }
+        .notif-item.is-tilting {
+            transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg))
+                       translate3d(-2px, 0, 0);
+        }
+
+        @keyframes toastIn3D {
+            from { opacity: 0; transform: translateY(20px) rotateX(-14deg) scale(0.95); }
+            to { opacity: 1; transform: translateY(0) rotateX(0) scale(1); }
+        }
+        .toast { animation: toastIn3D 0.42s var(--ease-spring) forwards; transform-style: preserve-3d; }
+
+        .notif-drawer {
+            transform: perspective(1200px) translateX(102%) rotateY(-7deg);
+            transform-origin: right center;
+            transition: transform 0.38s var(--ease-out-expo), box-shadow 0.3s;
+        }
+        .notif-drawer.active { transform: perspective(1200px) translateX(0) rotateY(0); }
+
+        @keyframes confettiFall {
+            0% { opacity: 1; transform: translate3d(0, -10vh, 0) rotate(0deg); }
+            100% { opacity: 0; transform: translate3d(var(--dx, 0), 105vh, 0) rotate(720deg); }
+        }
+        .confetti-piece {
+            position: fixed; top: 0; width: 8px; height: 14px; z-index: 100001;
+            pointer-events: none; border-radius: 2px;
+            animation: confettiFall var(--dur, 2.2s) cubic-bezier(0.2, 0.65, 0.4, 1) forwards;
+            animation-delay: var(--delay, 0s);
+        }
     </style>
 </head>
 <body>
+    <div id="cursorGlow" aria-hidden="true"></div>
     <div id="toastContainer"></div>
     <div id="appScrollProgress"></div>
     <div id="globalLoader">
@@ -3310,6 +3381,24 @@ HTML_TEMPLATE = r"""
         updateLiveClock();
         setInterval(updateLiveClock, 30000);
 
+        function celebrateFlow() {
+            if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+            const colors = ["#5e6ad2", "#8b5cf6", "#34d399", "#fbbf24", "#f472b6", "#93c5fd"];
+            for (let i = 0; i < 34; i += 1) {
+                const piece = document.createElement("span");
+                piece.className = "confetti-piece";
+                piece.style.left = `${Math.random() * 100}vw`;
+                piece.style.background = colors[i % colors.length];
+                piece.style.width = `${6 + Math.random() * 6}px`;
+                piece.style.height = `${10 + Math.random() * 10}px`;
+                piece.style.setProperty("--dx", `${(Math.random() * 2 - 1) * 140}px`);
+                piece.style.setProperty("--dur", `${1.8 + Math.random() * 1.3}s`);
+                piece.style.setProperty("--delay", `${Math.random() * 0.25}s`);
+                document.body.appendChild(piece);
+                setTimeout(() => piece.remove(), 3600);
+            }
+        }
+
         // Never leave the loading overlay stuck because of a failed request.
         window.addEventListener("unhandledrejection", () => hideLoader());
 
@@ -3333,19 +3422,62 @@ HTML_TEMPLATE = r"""
                 setTimeout(() => ripple.remove(), 700);
             });
 
-            // Cards follow the pointer with a faint spotlight.
+            // 3D pointer layer: cursor light, card tilt and spotlight.
             if (!reduceMotion) {
                 let frame = null;
+                let lastEvent = null;
+                let tiltTarget = null;
+                let activeTilt = null;
+                const glow = document.getElementById("cursorGlow");
+                const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+                const resetTilt = (el) => {
+                    if (!el) return;
+                    el.classList.remove("is-tilting");
+                    el.style.setProperty("--rx", "0deg");
+                    el.style.setProperty("--ry", "0deg");
+                };
                 document.addEventListener("pointermove", (event) => {
-                    const card = event.target.closest(".card, .kanban-card, .task-card, .nav-item");
-                    if (!card || frame) return;
+                    if (event.pointerType === "touch") return;
+                    document.body.classList.add("cursor-active");
+                    lastEvent = event;
+                    tiltTarget = event.target && event.target.closest
+                        ? event.target.closest(".card, .flow-tier, .task-card, .kanban-col, .notif-item")
+                        : null;
+                    if (activeTilt && activeTilt !== tiltTarget) resetTilt(activeTilt);
+                    activeTilt = tiltTarget;
+                    if (frame) return;
                     frame = requestAnimationFrame(() => {
                         frame = null;
-                        const rect = card.getBoundingClientRect();
-                        card.style.setProperty("--mx", `${event.clientX - rect.left}px`);
-                        card.style.setProperty("--my", `${event.clientY - rect.top}px`);
+                        if (!lastEvent) return;
+                        if (glow) {
+                            glow.style.transform =
+                                `translate3d(${lastEvent.clientX - 230}px, ${lastEvent.clientY - 230}px, 0)`;
+                        }
+                        if (finePointer && tiltTarget) {
+                            tiltTarget.classList.add("is-tilting");
+                            const rect = tiltTarget.getBoundingClientRect();
+                            if (!rect.width || !rect.height) return;
+                            const px = (lastEvent.clientX - rect.left) / rect.width - 0.5;
+                            const py = (lastEvent.clientY - rect.top) / rect.height - 0.5;
+                            tiltTarget.style.setProperty("--ry", `${(px * 5).toFixed(2)}deg`);
+                            tiltTarget.style.setProperty("--rx", `${(-py * 5).toFixed(2)}deg`);
+                            tiltTarget.style.setProperty("--mx", `${lastEvent.clientX - rect.left}px`);
+                            tiltTarget.style.setProperty("--my", `${lastEvent.clientY - rect.top}px`);
+                        }
                     });
                 }, { passive: true });
+                document.addEventListener("pointerout", (event) => {
+                    if (!finePointer) return;
+                    const el = event.target && event.target.closest
+                        ? event.target.closest(".card, .flow-tier, .task-card, .kanban-col, .notif-item")
+                        : null;
+                    if (el && !el.contains(event.relatedTarget)) resetTilt(el);
+                }, { passive: true });
+                document.addEventListener("mouseleave", () => {
+                    document.body.classList.remove("cursor-active");
+                    if (activeTilt) resetTilt(activeTilt);
+                    activeTilt = null;
+                });
             }
 
             // Top scroll-progress bar.
@@ -4631,6 +4763,7 @@ HTML_TEMPLATE = r"""
                 flowRequestedCompanySize = null;
                 showFlowPaymentNotice("Payment received. Flow is active.");
                 showToast("Payment successful - Flow is active!");
+                celebrateFlow();
                 await loadFlowStatus();
                 lastDataSignature = "";
                 loadDashboardData();
@@ -6304,8 +6437,10 @@ button.small { padding:5px 10px; font-size:.75rem; }
 .panel:nth-of-type(2) { animation-delay:.05s; }
 .panel:nth-of-type(3) { animation-delay:.10s; }
 .panel:nth-of-type(4) { animation-delay:.15s; }
-.panel:hover { transform:translateY(-2px); border-color:rgba(94,106,210,.35); box-shadow:0 18px 44px -28px rgba(0,0,0,.9); }
-.stat { animation: adminRise .45s cubic-bezier(0.16,1,0.3,1) backwards; }
+.panel:hover { transform:perspective(1400px) translateY(-2px) rotateX(1deg); border-color:rgba(94,106,210,.35); box-shadow:0 18px 44px -28px rgba(0,0,0,.9); }
+.stat { animation: adminRise .45s cubic-bezier(0.16,1,0.3,1) backwards; transition: transform .25s, border-color .25s, box-shadow .25s; }
+.stat:hover { transform:perspective(900px) translateY(-4px) rotateX(3deg) rotateY(-2deg);
+  border-color:rgba(94,106,210,.5); box-shadow:0 18px 40px -22px rgba(0,0,0,.95); }
 .stat:nth-child(2) { animation-delay:.03s; } .stat:nth-child(3) { animation-delay:.06s; }
 .stat:nth-child(4) { animation-delay:.09s; } .stat:nth-child(5) { animation-delay:.12s; }
 .stat:nth-child(6) { animation-delay:.15s; }
