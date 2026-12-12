@@ -3926,10 +3926,16 @@ HTML_TEMPLATE = r"""
 
         document.addEventListener("keydown", (event) => {
             const layer = document.getElementById("tourLayer");
-            if (!layer || layer.classList.contains("hidden")) return;
-            if (event.key === "Escape") closeWalkthrough();
-            else if (event.key === "ArrowRight") tourNext();
-            else if (event.key === "ArrowLeft") tourBack();
+            if (layer && !layer.classList.contains("hidden")) {
+                if (event.key === "Escape") closeWalkthrough();
+                else if (event.key === "ArrowRight") { event.preventDefault(); tourNext(); }
+                else if (event.key === "ArrowLeft") { event.preventDefault(); tourBack(); }
+                return;
+            }
+            // The walkthrough replaced the old single-purpose handler, so keep
+            // Escape closing the introduction even when the tour is not open.
+            const modal = document.getElementById("introModal");
+            if (event.key === "Escape" && modal && !modal.classList.contains("hidden")) closeIntro();
         });
         window.addEventListener("resize", () => {
             const layer = document.getElementById("tourLayer");
