@@ -437,6 +437,7 @@ def init_db():
                 proof_path TEXT DEFAULT '',
                 created_at TEXT DEFAULT '',
                 completed_at TEXT DEFAULT '',
+                created_by TEXT NOT NULL DEFAULT '',
                 company_id TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS routines (
@@ -449,6 +450,7 @@ def init_db():
                 log_date TEXT NOT NULL,
                 routine_id INTEGER NOT NULL,
                 status TEXT NOT NULL,
+                done_by TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (log_date, routine_id)
             );
             CREATE TABLE IF NOT EXISTS history (
@@ -626,6 +628,7 @@ def init_db():
             ("completed_at", "completed_at TEXT DEFAULT ''"),
             ("ai_confidence", "ai_confidence REAL DEFAULT 0"),
             ("ai_needs_review", "ai_needs_review INTEGER DEFAULT 0"),
+            ("created_by", "created_by TEXT NOT NULL DEFAULT ''"),
         ):
             existing_cols = [r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
             if column not in existing_cols:
@@ -633,6 +636,13 @@ def init_db():
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {ddl}")
                 except sqlite3.OperationalError:
                     pass
+        # Who ticked off a daily routine. Older logs simply have no name.
+        try:
+            log_cols = [r["name"] for r in conn.execute("PRAGMA table_info(daily_logs)").fetchall()]
+            if "done_by" not in log_cols:
+                conn.execute("ALTER TABLE daily_logs ADD COLUMN done_by TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass
         # New Flow columns for databases created before seat limits and company size existed.
         for table, column, ddl in (
             ("workspace_plans", "seat_limit", "seat_limit INTEGER NOT NULL DEFAULT 0"),
@@ -6490,10 +6500,10 @@ HTML_TEMPLATE = r"""
                     (data.tasks || []).map(t => [
                         t.id, t.status, t.title, (t.description || "").length, t.assigned_to,
                         t.priority, t.deadline, t.proof_path ? 1 : 0, t.ai_needs_review ? 1 : 0,
-                        (t.ai_comment || "").length
+                        (t.ai_comment || "").length, t.created_by || ""
                     ].join(":")).join(","),
                     (data.routines || []).map(r => [
-                        r.id, r.title, r.assigned_to, r.today_status
+                        r.id, r.title, r.assigned_to, r.today_status, r.today_done_by || ""
                     ].join(":")).join(","),
                     (data.teams || []).map(t => [
                         t.id, t.name, t.manager_email, (t.members || []).map(m => m.email).join("+")
@@ -6540,6 +6550,9 @@ HTML_TEMPLATE = r"""
                     } else {
                         routinesContainer.innerHTML = viewableRoutines.map(r => {
                             const isDoneToday = r.today_status === "Completed";
+                            const doneBy = isDoneToday && r.today_done_by
+                                ? ` - Done by: ${escapeHtml(r.today_done_by)}`
+                                : "";
                             const statusBadge = isDoneToday
                                 ? '<span class="badge-done"><span class="pulsing-dot"></span>Done Today</span>'
                                 : '<span class="badge-pending"><span class="pulsing-dot"></span>Pending Today</span>';
@@ -6553,7 +6566,7 @@ HTML_TEMPLATE = r"""
                                     <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
                                         <div>
                                             <strong style="font-size:1.05em;">${escapeHtml(r.title)}</strong>
-                                            <div style="font-size:0.85em; color:var(--subtext); margin-top:4px;">Assigned to: ${escapeHtml(r.assigned_to)} - Resets daily</div>
+                                            <div style="font-size:0.85em; color:var(--subtext); margin-top:4px;">Assigned to: ${escapeHtml(r.assigned_to)} - Resets daily${doneBy}</div>
                                         </div>
                                         <div>${statusBadge}</div>
                                     </div>
@@ -6769,7 +6782,7 @@ HTML_TEMPLATE = r"""
                                 <strong style="font-size:1.1em;">${escapeHtml(t.title)}</strong>
                                 ${t.description ? `<div style="font-size:0.9em; color:var(--text-color); margin-top:6px; white-space:pre-wrap;">${escapeHtml(t.description)}</div>` : ""}
                                 <div style="font-size:0.85em; color:var(--subtext); margin-top:6px;">
-                                    Assigned to: ${escapeHtml(t.assigned_to)} - Priority: ${escapeHtml(t.priority)} - Deadline: ${escapeHtml(formatDeadline(t.deadline))}
+                                    Assigned to: ${escapeHtml(t.assigned_to)}${t.created_by ? ` - Assigned by: ${escapeHtml(t.created_by)}` : ""} - Priority: ${escapeHtml(t.priority)} - Deadline: ${escapeHtml(formatDeadline(t.deadline))}
                                 </div>
                             </div>
                             <div>${statusBadge}${overdueBadge}</div>
@@ -6894,7 +6907,7 @@ HTML_TEMPLATE = r"""
             return `
                 <div class="kanban-card" ${canDrag ? `draggable="true" ondragstart="window.dragTaskStart(event, ${t.id})"` : ""}>
                     <div style="font-weight:600; font-size:0.95em; margin-bottom:6px;">${escapeHtml(t.title)}</div>
-                    <div style="font-size:0.75em; color:var(--subtext); margin-bottom:8px;">Assigned: ${escapeHtml(t.assigned_to)} - ${escapeHtml(t.priority)}</div>
+                    <div style="font-size:0.75em; color:var(--subtext); margin-bottom:8px;">Assigned: ${escapeHtml(t.assigned_to)}${t.created_by ? ` (by ${escapeHtml(t.created_by)})` : ""} - ${escapeHtml(t.priority)}</div>
                     ${(!canDrag && isMine && t.status !== "Completed") ? `
                         <div style="margin-top:8px; border-top:1px solid var(--border-color); padding-top:8px;">
                             <input type="file" id="proofFile_${t.id}" accept="image/jpeg,image/png,image/webp" style="font-size:0.75em; margin-bottom:6px; padding:4px;" onchange="window.handleFileSelect(${t.id}, this)">
@@ -8661,16 +8674,18 @@ def get_data():
                 (company_id, user["name"])
             ).fetchall()
         logs_rows = conn.execute(
-            "SELECT l.routine_id, l.status FROM daily_logs l JOIN routines r ON r.id = l.routine_id "
+            "SELECT l.routine_id, l.status, l.done_by FROM daily_logs l JOIN routines r ON r.id = l.routine_id "
             "WHERE l.log_date = ? AND r.company_id = ?",
             (today_date, company_id)
         ).fetchall()
-        logs_map = {r["routine_id"]: r["status"] for r in logs_rows}
+        logs_map = {r["routine_id"]: (r["status"], r["done_by"] or "") for r in logs_rows}
 
         routines = []
         for r in routine_rows:
             rd = dict(r)
-            rd["today_status"] = logs_map.get(r["id"], "Pending")
+            status, done_by = logs_map.get(r["id"], ("Pending", ""))
+            rd["today_status"] = status
+            rd["today_done_by"] = done_by
             routines.append(rd)
 
         history = []
@@ -8813,9 +8828,9 @@ def add_task():
                 return jsonify({"error": "That team has no approved members yet."}), 400
             for member in members:
                 conn.execute(
-                    "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, created_at, company_id) "
-                    "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?)",
-                    (title, description, member["name"], deadline, priority, created_at, company_id)
+                    "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, created_at, created_by, company_id) "
+                    "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?)",
+                    (title, description, member["name"], deadline, priority, created_at, user["name"], company_id)
                 )
             log_history(
                 conn, company_id,
@@ -8827,9 +8842,9 @@ def add_task():
         if not assignee_exists(conn, company_id, assigned_to):
             return jsonify({"error": "That employee is not in your workspace."}), 400
         conn.execute(
-            "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, created_at, company_id) "
-            "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?)",
-            (title, description, assigned_to, deadline, priority, created_at, company_id)
+            "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, created_at, created_by, company_id) "
+            "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?)",
+            (title, description, assigned_to, deadline, priority, created_at, user["name"], company_id)
         )
         log_history(conn, company_id, f"Task '{title}' assigned to {assigned_to} (Deadline: {deadline or 'None'})")
 
@@ -9010,11 +9025,13 @@ def complete_routine():
             "SELECT 1 FROM daily_logs WHERE log_date = ? AND routine_id = ? AND status = 'Completed'",
             (today_date, routine_id)
         ).fetchone()
-        conn.execute(
-            "INSERT OR REPLACE INTO daily_logs (log_date, routine_id, status) VALUES (?, ?, 'Completed')",
-            (today_date, routine_id)
-        )
         if not already:
+            # Record WHO completed it. Re-completing keeps the first person on record.
+            conn.execute(
+                "INSERT OR REPLACE INTO daily_logs (log_date, routine_id, status, done_by) "
+                "VALUES (?, ?, 'Completed', ?)",
+                (today_date, routine_id, user["name"])
+            )
             log_history(conn, user["company_id"], f"Daily routine '{routine['title']}' marked completed for today by {user['name']}")
 
     return jsonify({"success": True})

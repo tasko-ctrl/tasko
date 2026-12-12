@@ -1490,6 +1490,7 @@ def test_ceo_can_create_teams_and_assign_to_a_whole_team(client):
     tasks = client.get("/api/data", headers=auth(ceo["token"])).get_json()["tasks"]
     team_tasks = [t for t in tasks if t["title"] == "Ship the header"]
     assert {t["assigned_to"] for t in team_tasks} == {"TeamOne", "TeamTwo"}
+    assert {t["created_by"] for t in team_tasks} == {"TeamBoss"}
 
     # Employees cannot manage teams, and teams are workspace-scoped.
     assert client.post("/api/teams/save", headers=auth(members["One"]["token"]), json={
@@ -1503,6 +1504,52 @@ def test_ceo_can_create_teams_and_assign_to_a_whole_team(client):
     assert other_team.status_code == 200
     assert other_team.get_json()["teams"][0]["id"] != team["id"]
     assert len(client.get("/api/teams", headers=auth(ceo["token"])).get_json()["teams"]) == 1
+
+
+def test_tasks_record_who_assigned_them(client):
+    ceo = signup(client, "AuthorBoss", "authorboss@tasks.test", company_name="Authors")
+    company_id = str(ceo["user"]["company_id"])
+    employee = signup(client, "AuthorWorker", "authorworker@tasks.test", role="Employee",
+                      company_id=company_id)
+    assert client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": "authorworker@tasks.test", "stance": "Ops", "permissions": [],
+    }).status_code == 200
+
+    created = client.post("/api/tasks", headers=auth(ceo["token"]), json={
+        "title": "Write the brief", "assigned_to": "AuthorWorker",
+    })
+    assert created.status_code == 200, created.get_json()
+    tasks = client.get("/api/data", headers=auth(employee["token"])).get_json()["tasks"]
+    assert len(tasks) == 1
+    assert tasks[0]["created_by"] == "AuthorBoss"
+
+
+def test_routine_completion_records_the_first_completer(client):
+    ceo = signup(client, "RoutineBoss", "routineboss@routines.test", company_name="Routine Co")
+    enable_flow(client, ceo["token"])
+    company_id = str(ceo["user"]["company_id"])
+    worker = signup(client, "RoutineWorker", "routineworker@routines.test", role="Employee",
+                    company_id=company_id)
+    assert client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": "routineworker@routines.test", "stance": "Ops", "permissions": [],
+    }).status_code == 200
+    assert client.post("/api/routines", headers=auth(ceo["token"]), json={
+        "title": "Open the shop", "assigned_to": "RoutineWorker",
+    }).status_code == 200
+
+    routine = client.get("/api/data", headers=auth(worker["token"])).get_json()["routines"][0]
+    assert routine["today_done_by"] == ""
+    assert client.post("/api/routines/complete", headers=auth(worker["token"]),
+                       json={"routine_id": routine["id"]}).status_code == 200
+    routines = client.get("/api/data", headers=auth(ceo["token"])).get_json()["routines"]
+    assert routines[0]["today_status"] == "Completed"
+    assert routines[0]["today_done_by"] == "RoutineWorker"
+
+    # A later completion must not steal credit from the first person.
+    assert client.post("/api/routines/complete", headers=auth(ceo["token"]),
+                       json={"routine_id": routine["id"]}).status_code == 200
+    routines = client.get("/api/data", headers=auth(ceo["token"])).get_json()["routines"]
+    assert routines[0]["today_done_by"] == "RoutineWorker"
 
 
 # ---------------------------------------------------------------------------
