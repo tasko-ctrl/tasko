@@ -1541,7 +1541,10 @@ def test_flow_payments_require_configuration_and_cannot_be_bypassed(client, monk
 def test_payu_mode_alias_is_supported():
     """Railway users often name the variable PAYU_MODE; it must work like PAYU_ENV."""
     import subprocess
-    code = ("import os,tempfile;os.environ['DATA_DIR']=tempfile.mkdtemp();"
+    # Block python-dotenv in the child so a developer's real .env (which may set
+    # PAYU_ENV) cannot override the environment this test is isolating.
+    code = ("import sys;sys.modules['dotenv']=None;"
+            "import os,tempfile;os.environ['DATA_DIR']=tempfile.mkdtemp();"
             "os.environ.pop('PAYU_ENV',None);os.environ['PAYU_MODE']='live';"
             "import Tasko;print(Tasko.PAYU_ENV)")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
@@ -1612,6 +1615,46 @@ def test_daily_ai_allowance_is_enforced_and_failures_are_refunded(client, monkey
     Tasko.clear_rate_limits()
     second = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json=body)
     assert second.status_code == 429 and "AI proof checks" in second.get_json()["error"]
+
+
+def test_ai_allowance_scales_with_company_size_and_flow_is_unlimited(client):
+    assert Tasko.AI_DAILY_LIMIT == 50
+    assert Tasko.AI_DAILY_LIMIT_LARGE == 75
+
+    small, small_id = workspace_with_people(client, "AiSmall", total=50)
+    large, large_id = workspace_with_people(client, "AiLarge", total=51)
+    with Tasko.get_db() as conn:
+        assert Tasko.ai_daily_limit(conn, small_id, False) == 50
+        assert Tasko.ai_daily_limit(conn, large_id, False) == 75
+        assert Tasko.ai_daily_limit(conn, small_id, True) is None
+        assert Tasko.ai_daily_limit(conn, large_id, True) is None
+
+
+def test_ai_limit_uses_the_large_band_and_flow_removes_the_cap(client, monkeypatch):
+    import time as _time
+
+    monkeypatch.setattr(Tasko, "AI_DAILY_LIMIT", 1)
+    monkeypatch.setattr(Tasko, "AI_DAILY_LIMIT_LARGE", 2)
+    ceo, company_id = workspace_with_people(client, "AiFlow", total=51)
+    now = int(_time.time())
+
+    with Tasko.get_db() as conn:
+        conn.execute("INSERT INTO ai_log (company_id, ts) VALUES (?, ?)", (company_id, now))
+    with Tasko.get_db() as conn:
+        assert Tasko.ai_limit_error(conn, company_id) is None  # the large free band allows a 2nd check
+        conn.execute("INSERT INTO ai_log (company_id, ts) VALUES (?, ?)", (company_id, now))
+    with Tasko.get_db() as conn:
+        error = Tasko.ai_limit_error(conn, company_id)
+    assert error is not None and error[1] == 429 and "2 AI proof checks" in error[0]
+
+    enable_flow(client, ceo["token"], billing_mode="company", headcount_tier="51-100",
+                company_size=51)
+    with Tasko.get_db() as conn:
+        conn.executemany("INSERT INTO ai_log (company_id, ts) VALUES (?, ?)",
+                         [(company_id, now)] * 20)
+    with Tasko.get_db() as conn:
+        assert Tasko.ai_daily_limit(conn, company_id, True) is None
+        assert Tasko.ai_limit_error(conn, company_id) is None
 
 
 def _forgot(client, email):

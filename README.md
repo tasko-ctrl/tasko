@@ -16,7 +16,7 @@ mandatory e-mail verification (6-digit code via Brevo) and optional Twilio phone
 - Sign-up requires a 6-digit code e-mailed through Brevo (no account exists until it is entered)
 - Forgot password: e-mailed 6-digit code, then a new password; all old sessions are logged out
 - Proof photos are shrunk (max 1600 px) and deleted after `PROOF_RETENTION_DAYS` (default 90)
-- Daily AI allowance per workspace (`AI_DAILY_LIMIT` 100 Free, `AI_DAILY_LIMIT_FLOW` 500) and one app-wide cap (`AI_GLOBAL_DAILY_LIMIT` 2000); failed AI calls are refunded
+- Daily AI allowance per workspace: Free gets 50 checks up to 50 people and 75 above that; Flow is unlimited; one app-wide cap (`AI_GLOBAL_DAILY_LIMIT` 2000); failed AI calls are refunded
 - Optional SMS phone verification through Twilio Verify
 - Downloadable product documentation, linked from the app and landing page
 - Free vs **Flow** plan: tasks, AI proofs and approvals are always free; Flow unlocks

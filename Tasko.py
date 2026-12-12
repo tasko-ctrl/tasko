@@ -336,9 +336,10 @@ def _int_env(name, default):
         return int(os.environ.get(name, str(default)))
     except ValueError:
         return default
-AI_DAILY_LIMIT = _int_env("AI_DAILY_LIMIT", 100)              # per workspace on the Free plan
-AI_DAILY_LIMIT_FLOW = _int_env("AI_DAILY_LIMIT_FLOW", 500)    # per workspace on Flow
-AI_GLOBAL_DAILY_LIMIT = _int_env("AI_GLOBAL_DAILY_LIMIT", 2000)  # whole app
+AI_DAILY_LIMIT = _int_env("AI_DAILY_LIMIT", 50)                # Free plan, up to 50 people
+AI_DAILY_LIMIT_LARGE = _int_env("AI_DAILY_LIMIT_LARGE", 75)    # Free plan, more than 50 people
+AI_DAILY_HEADCOUNT_THRESHOLD = 50                              # "1-50" vs "51-100" boundary
+AI_GLOBAL_DAILY_LIMIT = _int_env("AI_GLOBAL_DAILY_LIMIT", 2000)  # whole app, including Flow
 
 
 # --- Structured AI Output Pydantic Schema ---
@@ -855,13 +856,28 @@ def shrink_proof_image(image_bytes, fmt):
         return image_bytes, ALLOWED_IMAGE_TYPES.get(fmt, "image/jpeg"), fmt
 
 
+def ai_daily_limit(conn, company_id, flow_active):
+    """Daily AI checks for one workspace.
+
+    A Flow subscription has no per-workspace cap (the app-wide cap still applies).
+    Free workspaces get 50/day up to 50 people and 75/day above that, based on the
+    people limit the CEO chose for the workspace.
+    """
+    if flow_active:
+        return None
+    limit = AI_DAILY_LIMIT
+    if workspace_seat_limit(conn, company_id) > AI_DAILY_HEADCOUNT_THRESHOLD:
+        limit = AI_DAILY_LIMIT_LARGE
+    return limit
+
+
 def ai_limit_error(conn, company_id):
     """(message, http_status) if this workspace (or the whole app) used up today's AI checks, else None."""
     since = int(time.time()) - 86400
     flow_active = flow_plan_status(conn, company_id)["active"]
-    limit = AI_DAILY_LIMIT_FLOW if flow_active else AI_DAILY_LIMIT
+    limit = ai_daily_limit(conn, company_id, flow_active)
     used = conn.execute("SELECT COUNT(*) FROM ai_log WHERE company_id = ? AND ts >= ?", (company_id, since)).fetchone()[0]
-    if used >= limit:
+    if limit is not None and used >= limit:
         return f"Your workspace used all {limit} AI proof checks for today. The allowance renews within 24 hours.", 429
     total = conn.execute("SELECT COUNT(*) FROM ai_log WHERE ts >= ?", (since,)).fetchone()[0]
     if total >= AI_GLOBAL_DAILY_LIMIT:
