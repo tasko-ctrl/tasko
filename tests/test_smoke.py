@@ -295,6 +295,39 @@ def test_history_pagination_and_csv_export(client):
     assert "Time,Action" in exported.get_data(as_text=True)
 
 
+def test_public_base_url_normalization():
+    for raw in (
+        "https:https://taskoworkspace.up.railway.app/app",
+        "https://taskoworkspace.up.railway.app/app",
+        "taskoworkspace.up.railway.app/app",
+        "https://taskoworkspace.up.railway.app/",
+    ):
+        assert Tasko.normalize_public_base_url(raw) == "https://taskoworkspace.up.railway.app"
+    assert Tasko.normalize_public_base_url("http://127.0.0.1:5099/app") == "http://127.0.0.1:5099"
+    assert Tasko.normalize_public_base_url("") == ""
+
+
+def test_reconcile_flow_payment_activates_a_paid_checkout(client, monkeypatch):
+    ceo = signup(client, "Reconcile", "reconcile@flow.test", company_name="Reconcile Co")
+    checkout = start_flow_checkout(client, ceo["token"]).get_json()["checkout"]
+    txnid = checkout["txnid"]
+
+    def fake_verify(requested):
+        assert requested == txnid
+        return {"status": "success", "amt": "149.00", "txnid": txnid}, None
+
+    monkeypatch.setattr(Tasko, "verify_payu_transaction", fake_verify)
+    response = client.post("/api/flow/reconcile", headers=auth(ceo["token"]))
+    assert response.status_code == 200, response.data
+    assert response.get_json()["activated"] is True
+    flow = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
+    assert flow["active"] is True
+
+    # A second reconciliation is idempotent.
+    again = client.post("/api/flow/reconcile", headers=auth(ceo["token"]))
+    assert again.status_code == 404  # no pending row remains
+
+
 def test_http_only_cookie_session_and_logout(client):
     ceo = signup(client, "Cookie", "cookie@flow.test", company_name="Cookie Co")
     login = client.post("/api/login", json={

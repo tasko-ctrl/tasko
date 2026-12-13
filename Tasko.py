@@ -19,7 +19,7 @@ import time
 from collections import defaultdict, deque
 from contextlib import contextmanager
 from functools import wraps
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlparse, urlsplit
 
 import jwt
 import requests
@@ -277,14 +277,34 @@ PAYU_BASE_URL = (os.environ.get("PAYU_BASE_URL") or "").strip().rstrip("/")
 
 # Public origin used for PayU's success/failure URLs. On Railway, RAILWAY_PUBLIC_DOMAIN
 # is filled in automatically; PUBLIC_BASE_URL overrides it (custom domain, local tunnel).
-PUBLIC_BASE_URL = (os.environ.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+def normalize_public_base_url(value):
+    """Reduce a pasted URL to scheme://host[:port].
+
+    Catches common Railway mistakes such as ``https:https://host/app`` or
+    ``https://host/app`` — either would make PayU's surl unreachable.
+    """
+    raw = (value or "").strip().strip("'\"").strip()
+    if not raw:
+        return ""
+    found = re.search(r"https?://[^\s/]+", raw)
+    if not found:
+        candidate = raw if raw.startswith(("http://", "https://")) else "https://" + raw
+        found = re.search(r"https?://[^\s/]+", candidate)
+    if not found:
+        return ""
+    parsed = urlparse(found.group(0))
+    if not parsed.scheme or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+PUBLIC_BASE_URL = normalize_public_base_url(os.environ.get("PUBLIC_BASE_URL"))
 if not PUBLIC_BASE_URL:
-    _railway_domain = (os.environ.get("RAILWAY_PUBLIC_DOMAIN") or "").strip().strip("/")
+    _railway_domain = normalize_public_base_url(os.environ.get("RAILWAY_PUBLIC_DOMAIN"))
     if _railway_domain:
-        PUBLIC_BASE_URL = (_railway_domain if _railway_domain.startswith(("http://", "https://"))
-                           else "https://" + _railway_domain)
-if PUBLIC_BASE_URL and not PUBLIC_BASE_URL.startswith(("http://", "https://")):
-    PUBLIC_BASE_URL = "https://" + PUBLIC_BASE_URL
+        PUBLIC_BASE_URL = _railway_domain
+if PUBLIC_BASE_URL:
+    app.logger.info("PayU callback origin: %s", PUBLIC_BASE_URL)
 
 
 def payu_config_error():
@@ -304,6 +324,66 @@ def payu_config_error():
 def payu_payment_url():
     """The hosted checkout endpoint. PAYU_BASE_URL overrides the mode-based default."""
     return (PAYU_BASE_URL or PAYU_BASE_URLS[PAYU_ENV]) + "/_payment"
+
+
+PAYU_VERIFY_URLS = {
+    "test": "https://test.payu.in/merchant/postservice?form=2",
+    "live": "https://info.payu.in/merchant/postservice?form=2",
+}
+
+
+def verify_payu_transaction(txnid):
+    """Ask PayU's server-to-server verify_payment API about a transaction.
+
+    Returns (transaction_details, error). This is the reconciliation path for a
+    payment whose browser callback never reached Tasko.
+    """
+    txnid = (txnid or "").strip()
+    if not txnid or not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", txnid):
+        return None, "Malformed transaction id."
+    if PAYU_CONFIG_ERROR:
+        return None, PAYU_CONFIG_ERROR
+    command = "verify_payment"
+    request_hash = hashlib.sha512(
+        f"{PAYU_MERCHANT_KEY}|{command}|{txnid}|{PAYU_MERCHANT_SALT}".encode("utf-8")
+    ).hexdigest()
+    payload = urlencode({
+        "key": PAYU_MERCHANT_KEY,
+        "command": command,
+        "var1": txnid,
+        "hash": request_hash,
+    }).encode("utf-8")
+    request_obj = urllib.request.Request(
+        PAYU_VERIFY_URLS[PAYU_ENV],
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    try:
+        with urllib.request.urlopen(request_obj, timeout=20) as response:
+            body = response.read().decode("utf-8", "replace")
+    except Exception:
+        app.logger.exception("PayU verify_payment request failed for txnid=%r", txnid)
+        return None, "PayU could not be reached to verify this payment."
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        app.logger.warning("PayU verify_payment returned non-JSON for txnid=%r", txnid)
+        return None, "PayU returned an unreadable verification response."
+    details = parsed.get("transaction_details") if isinstance(parsed, dict) else None
+    if isinstance(details, dict):
+        if isinstance(details.get(txnid), dict):
+            return details[txnid], None
+        for value in details.values():
+            if isinstance(value, dict) and str(value.get("txnid") or "") == txnid:
+                return value, None
+    elif isinstance(details, list):
+        for value in details:
+            if isinstance(value, dict) and str(value.get("txnid") or "") == txnid:
+                return value, None
+    app.logger.warning("PayU verify_payment had no details for txnid=%r: %s",
+                       txnid, str(parsed)[:300])
+    return None, "PayU has no transaction details for this payment yet."
 
 
 PAYU_CONFIG_ERROR = payu_config_error()
@@ -3320,6 +3400,10 @@ HTML_TEMPLATE = r"""
                         <span id="flowStatusBadge" class="flow-status-badge">Free plan</span>
                     </div>
                     <div id="flowStatusLine" class="flow-note">Free plan - upgrade to unlock the three features below.</div>
+                    <div id="flowReconcileWrap" class="flow-note hidden" style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                        <button type="button" id="flowReconcileBtn" onclick="reconcileFlowPayment()" style="width:auto; padding:8px 14px; font-size:0.82em;">Paid but Flow isn't active? Verify payment</button>
+                        <span style="font-size:0.82em;">Checks PayU directly — useful if the payment page closed before returning.</span>
+                    </div>
                     <div class="flow-feature-grid">
                         <div class="flow-feature" data-flow-feature="daily_routines">
                             <span class="flow-dot"></span>
@@ -5139,6 +5223,11 @@ HTML_TEMPLATE = r"""
 
             const badge = document.getElementById("flowStatusBadge");
             const line = document.getElementById("flowStatusLine");
+            const reconcileWrap = document.getElementById("flowReconcileWrap");
+            if (reconcileWrap) {
+                reconcileWrap.classList.toggle("hidden",
+                    !(currentUser && currentUser.role === "CEO" && !active));
+            }
             if (badge) {
                 badge.classList.toggle("active", active);
                 badge.textContent = active ? "Flow active" : (flow.expired ? "Flow expired" : "Free plan");
@@ -5469,6 +5558,29 @@ HTML_TEMPLATE = r"""
         document.addEventListener("securitypolicyviolation", function(event) {
             flowDiagLine("CSP BLOCK: " + event.violatedDirective + " -> " + (event.blockedURI || "?"));
         });
+
+        window.reconcileFlowPayment = async function() {
+            const btn = document.getElementById("flowReconcileBtn");
+            if (btn) btn.disabled = true;
+            showLoader("Checking PayU for your payment...");
+            try {
+                const res = await apiFetch("/api/flow/reconcile", { method: "POST" });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.success) {
+                    showToast(data.message || "Payment verified. Flow is now active.");
+                    lastDataSignature = "";
+                    await loadFlowStatus();
+                    loadDashboardData();
+                } else {
+                    showToast(data.error || "No successful PayU payment was found.", "error");
+                }
+            } catch (err) {
+                showToast("Could not reach the payment verifier. Try again in a moment.", "error");
+            } finally {
+                hideLoader();
+                if (btn) btn.disabled = false;
+            }
+        };
 
         window.startFlowCheckout = async function() {
             flowDiagLine("startFlowCheckout() billing=" + flowBillingMode + " tier=" + flowHeadcountTier);
@@ -9760,6 +9872,118 @@ def resolve_flow_request():
             return jsonify({"error": "Request not found."}), 404
         conn.execute("UPDATE plan_requests SET status = ? WHERE id = ?", (status, request_id))
     return jsonify({"success": True})
+
+
+@app.route("/api/flow/reconcile", methods=["POST"])
+@require_auth
+def reconcile_flow_payment():
+    """Verify a recent pending PayU checkout server-to-server and activate Flow.
+
+    This recovers payments where PayU captured the money but the browser callback
+    never reached Tasko (bad surl, closed tab, network drop).
+    """
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending CEO approval."}), 403
+    if user["role"] != "CEO":
+        return jsonify({"error": "Only the workspace CEO can verify Flow payments."}), 403
+    if payu_config_error():
+        return jsonify({"error": payu_config_error()}), 503
+    if is_rate_limited("flow_reconcile", user["email"], 8, 300):
+        return jsonify({"error": "Please wait a moment before checking again."}), 429
+
+    company_id = str(user["company_id"])
+    cutoff = int(time.time()) - 14 * 86400
+    with get_db() as conn:
+        sessions = conn.execute(
+            "SELECT * FROM checkout_sessions WHERE company_id = ? AND provider = 'payu' "
+            "AND status IN ('pending', 'failed') AND payu_txnid != '' AND created_at >= ? "
+            "ORDER BY created_at DESC LIMIT 10",
+            (company_id, cutoff)
+        ).fetchall()
+
+    if not sessions:
+        return jsonify({
+            "error": "No recent pending PayU checkout was found. If money was deducted, "
+                     "contact support with the PayU transaction reference."
+        }), 404
+
+    for session in sessions:
+        txnid = session["payu_txnid"]
+        if session["payu_mode"] and session["payu_mode"] != PAYU_ENV:
+            app.logger.warning("Reconcile %s: checkout mode %s does not match %s",
+                               txnid, session["payu_mode"], PAYU_ENV)
+            continue
+        details, verify_error = verify_payu_transaction(txnid)
+        if not details:
+            app.logger.warning("Reconcile %s: %s", txnid, verify_error)
+            continue
+        payu_status = str(details.get("status") or "").strip().lower()
+        amount_paise = payu_amount_to_paise(details.get("amt") or details.get("amount"))
+        if payu_status != PAYU_SUCCESS_STATUS or amount_paise is None:
+            continue
+        additional_paise = 0
+        fee_value = details.get("additional_charges") or details.get("additionalCharges")
+        if fee_value not in (None, ""):
+            parsed_fee = payu_amount_to_paise(fee_value)
+            if parsed_fee is not None:
+                additional_paise = parsed_fee
+        stored_amount = int(session["amount_paise"])
+        net_paid = amount_paise - additional_paise
+        if amount_paise != stored_amount and net_paid != stored_amount:
+            app.logger.warning(
+                "Reconcile %s: amount mismatch expected=%s paid=%s fee=%s",
+                txnid, stored_amount, amount_paise, additional_paise
+            )
+            continue
+
+        raw_summary = json.dumps(details, ensure_ascii=False)[:4000]
+        now_ts = int(time.time())
+        with get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            fresh = conn.execute(
+                "SELECT * FROM checkout_sessions WHERE id = ?", (session["id"],)
+            ).fetchone()
+            if not fresh:
+                continue
+            if fresh["status"] == "paid":
+                return jsonify({
+                    "success": True, "already_processed": True,
+                    "message": "This payment was already activated.",
+                })
+            changed = conn.execute(
+                "UPDATE checkout_sessions SET status = 'paid', paid_at = ?, verified_at = ?, "
+                "payu_status = ?, raw_response = ?, failure_reason = '' "
+                "WHERE id = ? AND status IN ('pending', 'failed')",
+                (now_ts, now_ts, payu_status, raw_summary, session["id"])
+            ).rowcount
+            if changed != 1:
+                continue
+            expires_at = activate_flow_plan(
+                conn, company_id, session["billing_mode"], session["headcount_tier"],
+                int(session["seats"]), "payu", txnid,
+                seat_limit=int(session["seat_limit"] or 0) or None
+            )
+            conn.execute(
+                "UPDATE checkout_sessions SET activated_at = ? WHERE id = ?",
+                (now_ts, session["id"])
+            )
+            log_history(
+                conn, company_id,
+                f"Flow payment reconciled from PayU for {txnid}; Flow is now active"
+            )
+        return jsonify({
+            "success": True,
+            "activated": True,
+            "txnid": txnid,
+            "expires_at": expires_at,
+            "message": "Payment verified with PayU. Flow is now active.",
+        })
+
+    return jsonify({
+        "error": "PayU did not report a successful payment for the recent pending checkout. "
+                 "If money was deducted, send support the PayU transaction reference."
+    }), 404
 
 
 @app.route("/api/flow/checkout", methods=["POST"])
