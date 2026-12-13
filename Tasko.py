@@ -315,6 +315,17 @@ def payu_config_error():
         return "PayU is not configured: PAYU_MERCHANT_KEY is missing."
     if not PAYU_MERCHANT_SALT:
         return "PayU is not configured: PAYU_MERCHANT_SALT is missing."
+    if any(ch.isspace() for ch in PAYU_MERCHANT_KEY + PAYU_MERCHANT_SALT):
+        return ("PayU credentials contain spaces or line breaks. Paste only the single-line "
+                "Merchant Key and Salt from the PayU dashboard.")
+    if PAYU_MERCHANT_KEY == PAYU_MERCHANT_SALT:
+        return "PayU Merchant Key and Salt are identical — they are probably swapped."
+    if not (3 <= len(PAYU_MERCHANT_KEY) <= 64):
+        return ("PAYU_MERCHANT_KEY has an unexpected length. Check that you pasted the Merchant "
+                "Key, not the Salt or an entire env block.")
+    if not (8 <= len(PAYU_MERCHANT_SALT) <= 128):
+        return ("PAYU_MERCHANT_SALT has an unexpected length. A PayU salt is normally 32 "
+                "characters; paste only that value.")
     if not PUBLIC_BASE_URL:
         return ("PayU is not configured: PUBLIC_BASE_URL (or RAILWAY_PUBLIC_DOMAIN) is missing, "
                 "so the success/failure URLs cannot be built.")

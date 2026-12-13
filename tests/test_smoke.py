@@ -295,6 +295,21 @@ def test_history_pagination_and_csv_export(client):
     assert "Time,Action" in exported.get_data(as_text=True)
 
 
+def test_payu_config_rejects_malformed_or_swapped_credentials(monkeypatch):
+    monkeypatch.setattr(Tasko, "PAYU_MERCHANT_KEY", "testkey")
+    monkeypatch.setattr(Tasko, "PAYU_MERCHANT_SALT", "x" * 32)
+    assert Tasko.payu_config_error() is None
+    monkeypatch.setattr(Tasko, "PAYU_MERCHANT_SALT", "x" * 32 + "\n")
+    assert "spaces or line breaks" in Tasko.payu_config_error()
+    monkeypatch.setattr(Tasko, "PAYU_MERCHANT_SALT", "testkey")
+    assert "identical" in Tasko.payu_config_error()
+    monkeypatch.setattr(Tasko, "PAYU_MERCHANT_SALT", "short")
+    assert "unexpected length" in Tasko.payu_config_error()
+    monkeypatch.setattr(Tasko, "PAYU_MERCHANT_KEY", "x" * 32)
+    monkeypatch.setattr(Tasko, "PAYU_MERCHANT_SALT", "y" * 32)
+    assert Tasko.payu_config_error() is None  # 32-char key can be legitimate for some accounts
+
+
 def test_public_base_url_normalization():
     for raw in (
         "https:https://taskoworkspace.up.railway.app/app",
