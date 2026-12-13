@@ -22,7 +22,7 @@ os.environ.pop("BREVO_API_KEY", None)
 # The Flow tests talk to a fake PayU: credentials come from here, never from source.
 os.environ["FLOW_PAYMENT_PROVIDER"] = "payu"
 os.environ["PAYU_MERCHANT_KEY"] = "test-merchant-key"
-os.environ["PAYU_MERCHANT_SALT"] = "test-merchant-salt"
+os.environ["PAYU_MERCHANT_SALT"] = "test-merchant-salt-0123456789abc"
 os.environ["PAYU_ENV"] = "test"
 os.environ["PUBLIC_BASE_URL"] = "https://tasko.test"
 os.environ["ADMIN_DEVICE_SECRET"] = "test-admin-device-secret-123"
@@ -104,7 +104,7 @@ def unlock_admin(client):
 
 
 PAYU_TEST_KEY = "test-merchant-key"
-PAYU_TEST_SALT = "test-merchant-salt"
+PAYU_TEST_SALT = "test-merchant-salt-0123456789abc"
 
 
 def payu_reverse_hash(fields, salt=PAYU_TEST_SALT):

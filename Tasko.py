@@ -326,6 +326,9 @@ def payu_config_error():
     if not (8 <= len(PAYU_MERCHANT_SALT) <= 128):
         return ("PAYU_MERCHANT_SALT has an unexpected length. A PayU salt is normally 32 "
                 "characters; paste only that value.")
+    if len(PAYU_MERCHANT_SALT) != 32:
+        return ("Use PayU's Salt-32 bit (exactly 32 characters), not the Salt-256 bit value. "
+                "The hosted checkout rejects the 256-bit salt.")
     if not PUBLIC_BASE_URL:
         return ("PayU is not configured: PUBLIC_BASE_URL (or RAILWAY_PUBLIC_DOMAIN) is missing, "
                 "so the success/failure URLs cannot be built.")
@@ -3448,7 +3451,8 @@ HTML_TEMPLATE = r"""
                     <button type="button" id="flowCheckoutBtn" onclick="startFlowCheckout()">Upgrade to Flow</button>
                     <div class="flow-note hidden" id="flowContactBox"></div>
                     <div class="flow-note" id="flowPaymentEnvNote">
-                        Secure checkout by PayU. You will be redirected to PayU's payment page.
+                        Secure checkout by PayU. Use the <b>Salt-32 bit</b> (32 characters) from the
+                        PayU dashboard, not the Salt-256 bit value.
                     </div>
                     <div class="flow-note hidden" id="flowPaymentNotice"></div>
                     <div style="margin-top:10px; display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
