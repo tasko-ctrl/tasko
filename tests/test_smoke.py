@@ -4,12 +4,16 @@ They run against a throwaway SQLite database in a temp folder, so the real
 ``tasko_data`` folder is never touched.
 """
 
+import base64
 import hashlib  # noqa: E402
+import io
 import os
 import sqlite3
 import sys
 import tempfile
 from urllib.parse import urlencode
+
+from PIL import Image
 
 DATA_DIR = tempfile.mkdtemp(prefix="tasko_test_")
 os.environ["DATA_DIR"] = DATA_DIR
@@ -341,6 +345,39 @@ def test_reconcile_flow_payment_activates_a_paid_checkout(client, monkeypatch):
     # A second reconciliation is idempotent.
     again = client.post("/api/flow/reconcile", headers=auth(ceo["token"]))
     assert again.status_code == 404  # no pending row remains
+
+
+def test_profile_avatar_upload_and_remove(client):
+    ceo = signup(client, "Avatar", "avatar@flow.test", company_name="Avatar Co")
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (94, 106, 210)).save(buf, "PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    saved = client.post("/api/profile/avatar", headers=auth(ceo["token"]), json={"image": data_url})
+    assert saved.status_code == 200, saved.data
+    avatar = saved.get_json()["avatar"]
+    assert avatar.startswith("data:image/jpeg;base64,")
+    me = client.get("/api/data", headers=auth(ceo["token"])).get_json()["me"]
+    assert me["avatar"] == avatar
+    removed = client.delete("/api/profile/avatar", headers=auth(ceo["token"]))
+    assert removed.status_code == 200
+    assert client.get("/api/data", headers=auth(ceo["token"])).get_json()["me"]["avatar"] == ""
+    assert Tasko.app.test_client().post("/api/profile/avatar", json={"image": data_url}).status_code == 401
+
+
+def test_settings_sections_and_controls_are_present(client):
+    page = client.get("/app").get_data(as_text=True)
+    for marker in ("settingsPane-profile", "settingsPane-workspace", "settingsPane-appearance",
+                   "settingsPane-notifications", "settingsPane-support", "settingsPane-account",
+                   "openSettingsTab", "uploadProfilePicture", "logoutEverywhere", "settingsAvatar",
+                   "settingsAccountEmail", "settings-legal-links"):
+        assert marker in page, marker
+
+
+def test_sign_out_everywhere_revokes_the_session(client):
+    ceo = signup(client, "Everywhere", "everywhere@flow.test", company_name="Everywhere Co")
+    response = client.post("/api/logout-all", headers=auth(ceo["token"]))
+    assert response.status_code == 200
+    assert client.get("/api/data", headers=auth(ceo["token"])).status_code == 401
 
 
 def test_http_only_cookie_session_and_logout(client):
@@ -1865,7 +1902,7 @@ def test_intro_and_sound_controls_are_present(client):
     for marker in ('id="introModal"', 'id="soundToggle"', 'id="introNextBtn"',
                    "openIntro", "introNext", "playChime", "tasko_sound_muted",
                    "Silent mode", 'id="tourLayer"', "startWalkthrough", "tourNext",
-                   "Start interactive walkthrough"):
+                   "Interactive walkthrough", "startWalkthrough(true)"):
         assert marker in page, marker
 
 

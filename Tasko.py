@@ -515,7 +515,8 @@ def init_db():
                 company_id TEXT NOT NULL,
                 company_name TEXT NOT NULL,
                 last_seen_at INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL DEFAULT 0
+                created_at INTEGER NOT NULL DEFAULT 0,
+                avatar TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -704,6 +705,7 @@ def init_db():
             ("token_version", "token_version INTEGER DEFAULT 0"),
             ("last_seen_at", "last_seen_at INTEGER NOT NULL DEFAULT 0"),
             ("created_at", "created_at INTEGER NOT NULL DEFAULT 0"),
+            ("avatar", "avatar TEXT NOT NULL DEFAULT ''"),
         ):
             existing_cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
             if column not in existing_cols:
@@ -1013,6 +1015,7 @@ def serialize_user(row):
         "company_name": row["company_name"],
         # Only a yes/no is shared with other people - the number itself stays private.
         "phone_verified": bool(row["phone_verified"]) if "phone_verified" in row.keys() else False,
+        "avatar": (row["avatar"] or "") if "avatar" in row.keys() else "",
         "token_version": int(row["token_version"] or 0) if "token_version" in row.keys() else 0
     }
 
@@ -2155,8 +2158,8 @@ HTML_TEMPLATE = r"""
         }
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg-color); color: var(--text-color); margin: 0; display: flex; height: 100vh; overflow: hidden; transition: background 0.4s var(--ease-out-expo), color 0.4s var(--ease-out-expo); }
         
-        .sidebar { width: 265px; min-width: 265px; background: var(--bg-color); border-right: 1px solid var(--border-color); display: flex; flex-direction: column; padding: 24px; box-sizing: border-box; height: 100vh; transition: width 0.3s var(--ease-out-expo), background 0.3s, border-color 0.3s; }
-        .sidebar-brand { font-size: 1.15em; font-weight: 600; display: flex; align-items: center; gap: 10px; margin-bottom: 32px; color: var(--text-color); letter-spacing: -0.01em; animation: fadeInDown 0.5s var(--ease-out-expo); flex-shrink: 0; }
+        .sidebar { width: 232px; min-width: 232px; background: var(--bg-color); border-right: 1px solid var(--border-color); display: flex; flex-direction: column; padding: 18px; box-sizing: border-box; height: 100vh; transition: width 0.3s var(--ease-out-expo), background 0.3s, border-color 0.3s; }
+        .sidebar-brand { font-size: 1.05em; font-weight: 600; display: flex; align-items: center; gap: 8px; margin-bottom: 24px; color: var(--text-color); letter-spacing: -0.01em; animation: fadeInDown 0.5s var(--ease-out-expo); flex-shrink: 0; }
         .sidebar-menu { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
         
         .nav-item { padding: 10px 14px; border-radius: 8px; cursor: pointer; color: var(--subtext); font-weight: 500; font-size: 0.875em; line-height: 1.3; white-space: nowrap; transition: background 0.2s ease, color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease; border: none; background: transparent; box-shadow: none; text-align: left; width: 100%; display: flex; align-items: center; gap: 10px; box-sizing: border-box; position: relative; overflow: hidden; }
@@ -2369,8 +2372,18 @@ HTML_TEMPLATE = r"""
             animation: slideInLeft 0.6s var(--ease-out-expo) backwards;
             background-image: none;
         }
-        .sidebar-menu .nav-item { animation: none; flex: 0 0 auto; min-height: 40px; }
+        .sidebar-menu .nav-item { animation: none; flex: 0 0 auto; min-height: 38px; font-size: 0.84em; padding: 9px 12px; }
         .sidebar-footer { flex-shrink: 0; }
+        .sidebar-user { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; min-width: 0; }
+        .sidebar-user-text { min-width: 0; line-height: 1.35; }
+        .sidebar-user-text > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .avatar { border-radius: 50%; background: linear-gradient(135deg, #5e6ad2, #8b5cf6); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; overflow: hidden; flex-shrink: 0; }
+        .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .avatar-sm { width: 34px; height: 34px; font-size: 0.72em; }
+        .avatar-lg { width: 78px; height: 78px; font-size: 1.5rem; border: 2px solid rgba(94,106,210,0.45); }
+        html.ambient-off .main-content::before,
+        html.ambient-off .main-content::after { display: none !important; }
+        body.hide-clock #liveClock { display: none !important; }
         .nav-item::before { display: none; }
         .nav-item:hover::before { opacity: 0; }
         .nav-item.active { animation: none; }
@@ -2917,6 +2930,50 @@ HTML_TEMPLATE = r"""
             .tour-spot { box-shadow: 0 0 0 9999px rgba(3, 6, 12, 0.76), 0 0 0 2px var(--accent); }
         }
 
+        /* Settings layout */
+        .settings-shell { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 18px; align-items: start; max-width: 1000px; }
+        .settings-side { position: sticky; top: 0; background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px; }
+        .settings-side h2 { margin: 0 0 4px; font-size: 1.15em; }
+        .settings-side p { margin: 0 0 14px; color: var(--subtext); font-size: 0.78em; line-height: 1.5; }
+        .settings-tabs { display: flex; flex-direction: column; gap: 4px; }
+        .settings-tab { width: 100%; text-align: left; background: transparent; color: var(--subtext); border: none; box-shadow: none; padding: 9px 11px; border-radius: 8px; font-size: 0.84em; justify-content: flex-start; }
+        .settings-tab:hover { background: rgba(255,255,255,0.04); color: var(--text-color); }
+        .settings-tab.active { background: rgba(94,106,210,0.14); color: var(--text-color); }
+        .settings-panes { min-width: 0; }
+        .settings-pane { display: none; }
+        .settings-pane.active { display: block; animation: fadeInScale 0.35s var(--ease-out-expo); }
+        .settings-card { max-width: none; margin-bottom: 0; }
+        .settings-card h2 { margin-top: 0; }
+        .settings-card .card { margin-bottom: 0; }
+        .settings-label { font-size: 0.82em; color: var(--subtext); display: block; margin: 16px 0 6px; }
+        .settings-inline { display: flex; gap: 10px; align-items: center; }
+        .settings-inline input { margin: 0; flex: 1; }
+        .settings-save { width: auto; padding: 0 16px; margin: 0; height: 42px; }
+        .settings-block { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border-color); }
+        .settings-help { font-size: 0.8em; color: var(--subtext); line-height: 1.6; margin: 8px 0 0; }
+        .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--border-color); }
+        .settings-row:last-of-type { border-bottom: none; }
+        .settings-row b { font-size: 0.88em; }
+        .settings-row p { margin: 4px 0 0; font-size: 0.78em; color: var(--subtext); line-height: 1.5; }
+        .settings-row .motion-toggle { flex: 0 0 auto; }
+        .settings-legal-links { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 18px; font-size: 0.78em; }
+        .settings-legal-links a { color: var(--subtext); }
+        .settings-legal-links a:hover { color: var(--text-color); }
+        .settings-link-btn { width: auto; padding: 9px 14px; border: 1px solid var(--border-color); border-radius: 9px; background: var(--input-bg); color: var(--text-color); font-size: 0.8em; }
+        .profile-hero { display: flex; align-items: center; gap: 16px; margin: 18px 0 6px; }
+        .profile-hero h3 { margin: 0 0 2px; font-size: 1.05em; }
+        .profile-hero p { margin: 2px 0; font-size: 0.82em; color: var(--subtext); }
+        .avatar-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .file-button { display: inline-flex; align-items: center; justify-content: center; width: auto; padding: 8px 14px; font-size: 0.8em; border-radius: 9px; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-color); cursor: pointer; position: relative; overflow: hidden; }
+        .file-button input { display: none; }
+        @media (max-width: 900px) {
+            .settings-shell { grid-template-columns: 1fr; }
+            .settings-side { position: static; }
+            .settings-tabs { flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
+            .settings-tab { width: auto; white-space: nowrap; flex: 0 0 auto; }
+            .settings-row { align-items: flex-start; }
+        }
+
         .motion-toggle {
             width: 48px !important; height: 26px !important; min-width: 48px; padding: 0 !important;
             border-radius: 999px; background: var(--input-bg); border: 1px solid var(--border-color);
@@ -3185,16 +3242,16 @@ HTML_TEMPLATE = r"""
                 <button type="button" id="navSettings" class="nav-item" onclick="switchSection('settingsSection', this)">Settings</button>
             </div>
 
-            <div class="sidebar-footer" style="border-top:1px solid var(--border-color); padding-top:16px; margin-top:auto;">
-                <div class="sidebar-user">
-                    <div style="font-size:0.85em; color:var(--text-color); font-weight:600;" id="sidebarUserName">User</div>
-                    <div style="font-size:0.75em; color:var(--subtext); margin-bottom:4px;" id="sidebarUserRole">Role</div>
-                    <div style="font-size:0.75em; color:var(--accent); margin-bottom:14px;" id="sidebarUserStance">Stance</div>
+            <div class="sidebar-footer" style="border-top:1px solid var(--border-color); padding-top:14px; margin-top:auto;">
+                <div class="sidebar-user" onclick="openSettingsProfile()" title="Open profile settings" style="cursor:pointer;">
+                    <div id="sidebarAvatar" class="avatar avatar-sm">?</div>
+                    <div class="sidebar-user-text">
+                        <div style="font-size:0.82em; color:var(--text-color); font-weight:600;" id="sidebarUserName">User</div>
+                        <div style="font-size:0.72em; color:var(--subtext);" id="sidebarUserRole">Role</div>
+                        <div style="font-size:0.72em; color:var(--accent);" id="sidebarUserStance">Stance</div>
+                    </div>
                 </div>
-                <button type="button" class="sidebar-extra" onclick="toggleFeedbackModal()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); padding:8px; font-size:0.8em; margin-bottom:8px; box-shadow:none;">Send Feedback</button>
-                <a class="quick-link sidebar-extra" href="/documentation" target="_blank" rel="noopener">Documentation</a>
-                <button type="button" class="sidebar-extra" onclick="toggleCommandPalette()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--subtext); padding:8px; font-size:0.8em; margin-bottom:8px; box-shadow:none;">Command Palette (⌘K)</button>
-                <button type="button" class="sidebar-logout" onclick="window.logout()" style="background:rgba(220,38,38,0.12); color:#f87171; border:1px solid rgba(220,38,38,0.25); padding:8px; font-size:0.85em; box-shadow:none;">Logout</button>
+                <button type="button" class="sidebar-logout" onclick="window.logout()" style="background:rgba(220,38,38,0.12); color:#f87171; border:1px solid rgba(220,38,38,0.25); padding:7px 10px; font-size:0.78em; box-shadow:none;">Logout</button>
             </div>
         </div>
 
@@ -3491,114 +3548,182 @@ HTML_TEMPLATE = r"""
                 </div>
             </div>
 
-            <div id="settingsSection" class="section-view hidden">
-                <div class="card" style="max-width: 600px;">
-                    <h2>Workspace Settings</h2>
-                    <p style="font-size:0.9em; color:var(--subtext);">Customize your workspace appearance and preferences.</p>
-                    
-                    <div style="margin-top:24px;">
-                        <label style="font-size:0.85em; color:var(--subtext);">Workspace Company Name</label>
-                        <div style="display:flex; gap:12px;">
-                            <input type="text" id="settingsCompanyName" placeholder="MyCorp">
-                            <button type="button" onclick="updateCompanyName()" id="saveCompanyBtn" style="width:auto; margin:8px 0 18px 0; padding:0 20px;">Save</button>
+﻿            <div id="settingsSection" class="section-view hidden">
+                <div class="settings-shell">
+                    <aside class="settings-side">
+                        <h2>Settings</h2>
+                        <p>Profile, workspace, appearance and account.</p>
+                        <div class="settings-tabs">
+                            <button type="button" class="settings-tab active" data-settings-tab="profile" onclick="openSettingsTab('profile')">Profile</button>
+                            <button type="button" class="settings-tab" data-settings-tab="workspace" onclick="openSettingsTab('workspace')">Workspace</button>
+                            <button type="button" class="settings-tab" data-settings-tab="appearance" onclick="openSettingsTab('appearance')">Appearance</button>
+                            <button type="button" class="settings-tab" data-settings-tab="notifications" onclick="openSettingsTab('notifications')">Notifications</button>
+                            <button type="button" class="settings-tab" data-settings-tab="support" onclick="openSettingsTab('support')">Support &amp; tour</button>
+                            <button type="button" class="settings-tab" data-settings-tab="account" onclick="openSettingsTab('account')">Account</button>
                         </div>
-                    </div>
+                    </aside>
 
-                    <div style="margin-top:12px;">
-                        <label style="font-size:0.85em; color:var(--subtext);">Workspace ID (Read-only)</label>
-                        <input type="text" id="settingsCompanyId" readonly style="opacity:0.7; cursor:not-allowed;">
-                    </div>
+                    <div class="settings-panes">
+                        <div id="settingsPane-profile" class="settings-pane active">
+                            <div class="card settings-card">
+                                <h2>Your profile</h2>
+                                <div class="profile-hero">
+                                    <div id="settingsAvatar" class="avatar avatar-lg">?</div>
+                                    <div>
+                                        <h3 id="settingsProfileName">User</h3>
+                                        <p id="settingsProfileEmail"></p>
+                                        <p id="settingsProfileRole"></p>
+                                    </div>
+                                </div>
+                                <label class="settings-label">Profile picture</label>
+                                <div class="avatar-actions">
+                                    <label class="file-button">Choose image<input type="file" id="avatarInput" accept="image/jpeg,image/png,image/webp" onchange="uploadProfilePicture(this)"></label>
+                                    <button type="button" onclick="removeProfilePicture()" style="width:auto; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; padding:8px 14px;">Remove picture</button>
+                                </div>
+                                <p class="settings-help">JPG, PNG or WebP, under 3 MB. Shown on your sidebar and profile.</p>
+                            </div>
 
-                    <div id="settingsSeatCard" class="hidden" style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
-                        <label style="font-size:0.85em; color:var(--subtext);">People limit</label>
-                        <p style="font-size:0.82em; color:var(--subtext); margin:6px 0 10px; line-height:1.6;">
-                            How many people this workspace can hold. New employees are refused when it is full.
-                            Increasing it beyond your paid Flow plan is still saved; Flow billing may then
-                            ask you to upgrade.
-                        </p>
-                        <div style="display:flex; gap:12px;">
-                            <input type="number" id="settingsCompanySize" min="1" max="100000" step="1">
-                            <button type="button" onclick="updateCompanySize()" id="saveCompanySizeBtn" style="width:auto; margin:8px 0 18px 0; padding:0 20px;">Save limit</button>
+                            <div id="phoneCard" class="card hidden">
+                                <h2>Phone Verification</h2>
+                                <p style="font-size:0.9em; color:var(--subtext);">Verify your phone number to secure your account. We'll text you a 6-digit code.</p>
+                                <div id="phoneVerifiedBox" class="hidden" style="margin-top:20px;">
+                                    <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
+                                        <span class="badge-done"><span class="pulsing-dot"></span>Verified</span>
+                                        <b id="phoneMasked"></b>
+                                    </div>
+                                    <button type="button" onclick="changePhoneNumber()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); width:auto; padding:10px 18px; box-shadow:none;">Change number</button>
+                                </div>
+                                <div id="phoneStepNumber" class="hidden" style="margin-top:20px;">
+                                    <label style="font-size:0.85em; color:var(--subtext);">Phone number</label>
+                                    <input type="tel" id="phoneInput" placeholder="+91 98765 43210" autocomplete="tel" onkeydown="if(event.key==='Enter') sendPhoneCode()">
+                                    <button type="button" onclick="sendPhoneCode()">Send verification code</button>
+                                </div>
+                                <div id="phoneStepCode" class="hidden" style="margin-top:20px;">
+                                    <label style="font-size:0.85em; color:var(--subtext);">Enter the code we texted to <b id="phoneSentTo"></b></label>
+                                    <input type="text" id="phoneCodeInput" inputmode="numeric" maxlength="10" placeholder="123456" autocomplete="one-time-code" onkeydown="if(event.key==='Enter') verifyPhoneCode()">
+                                    <button type="button" onclick="verifyPhoneCode()">Verify</button>
+                                    <div style="display:flex; gap:10px; margin-top:12px;">
+                                        <button type="button" id="phoneResendBtn" onclick="sendPhoneCode(true)" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); box-shadow:none;">Resend code</button>
+                                        <button type="button" onclick="cancelPhoneCode()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); box-shadow:none;">Use a different number</button>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
-                        <div id="settingsSeatUsage" class="flow-note" style="margin-top:0;"></div>
-                    </div>
 
-                    <div style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
-                        <label style="font-size:0.85em; color:var(--subtext); display:block; margin-bottom:10px;">Appearance Theme</label>
-                        <button type="button" onclick="toggleTheme()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); width:auto; padding:10px 18px; box-shadow:none;">Toggle Dark / Light Mode</button>
-                    </div>
-
-                    <div style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
-                        <label style="font-size:0.85em; color:var(--subtext); display:block; margin-bottom:10px;">Motion &amp; animations</label>
-                        <div style="display:flex; align-items:center; gap:12px;">
-                            <button type="button" id="motionToggle" class="motion-toggle" role="switch"
-                                    aria-checked="true" onclick="toggleMotionSetting()">
-                                <span class="motion-knob"></span>
-                            </button>
-                            <span id="motionToggleText" style="font-size:0.85em; color:var(--subtext);">Full animations</span>
+                        <div id="settingsPane-workspace" class="settings-pane">
+                            <div class="card settings-card">
+                                <h2>Workspace</h2>
+                                <label class="settings-label">Workspace Company Name</label>
+                                <div class="settings-inline">
+                                    <input type="text" id="settingsCompanyName" placeholder="MyCorp">
+                                    <button type="button" onclick="updateCompanyName()" id="saveCompanyBtn" class="settings-save">Save</button>
+                                </div>
+                                <label class="settings-label">Workspace ID (Read-only)</label>
+                                <input type="text" id="settingsCompanyId" readonly style="opacity:0.7; cursor:not-allowed;">
+                                <div id="settingsSeatCard" class="hidden settings-block">
+                                    <label class="settings-label">People limit</label>
+                                    <p class="settings-help">How many people this workspace can hold. New employees are refused when it is full. Increasing it beyond your paid Flow plan is still saved; Flow billing may then ask you to upgrade.</p>
+                                    <div class="settings-inline">
+                                        <input type="number" id="settingsCompanySize" min="1" max="100000" step="1">
+                                        <button type="button" onclick="updateCompanySize()" id="saveCompanySizeBtn" class="settings-save">Save limit</button>
+                                    </div>
+                                    <div id="settingsSeatUsage" class="flow-note" style="margin-top:0;"></div>
+                                </div>
+                            </div>
                         </div>
-                        <p style="font-size:0.8em; color:var(--subtext); margin:10px 0 0; line-height:1.6;">
-                            Turn this off for a calmer, almost-static app (no 3D tilt, confetti or section transitions).
-                        </p>
-                    </div>
 
-                    <div style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
-                        <label style="font-size:0.85em; color:var(--subtext); display:block; margin-bottom:10px;">Sound alerts</label>
-                        <div style="display:flex; align-items:center; gap:12px;">
-                            <button type="button" id="soundToggle" class="motion-toggle" role="switch"
-                                    aria-checked="true" onclick="toggleSoundSetting()">
-                                <span class="motion-knob"></span>
-                            </button>
-                            <span id="soundToggleText" style="font-size:0.85em; color:var(--subtext);">Chime on new activity</span>
+                        <div id="settingsPane-appearance" class="settings-pane">
+                            <div class="card settings-card">
+                                <h2>Appearance</h2>
+                                <div class="settings-row">
+                                    <div><b>Theme</b><p>Switch between dark and light mode.</p></div>
+                                    <button type="button" onclick="toggleTheme()" style="width:auto; background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); padding:9px 14px; box-shadow:none;">Toggle Dark / Light</button>
+                                </div>
+                                <div class="settings-row">
+                                    <div><b>Motion &amp; animations</b><p>Turn off for a calmer, almost-static app.</p></div>
+                                    <button type="button" id="motionToggle" class="motion-toggle" role="switch" aria-checked="true" onclick="toggleMotionSetting()"><span class="motion-knob"></span></button>
+                                </div>
+                                <div class="settings-row">
+                                    <div><b>Ambient background</b><p>The soft grid and glow behind the workspace.</p></div>
+                                    <button type="button" id="ambientToggle" class="motion-toggle" role="switch" aria-checked="true" onclick="toggleAmbientSetting()"><span class="motion-knob"></span></button>
+                                </div>
+                                <div class="settings-row">
+                                    <div><b>Live clock</b><p>Show the current time in the sidebar.</p></div>
+                                    <button type="button" id="clockToggle" class="motion-toggle" role="switch" aria-checked="true" onclick="toggleClockSetting()"><span class="motion-knob"></span></button>
+                                </div>
+                            </div>
                         </div>
-                        <p style="font-size:0.8em; color:var(--subtext); margin:10px 0 0; line-height:1.6;">
-                            Plays a short chime for new notifications, tasks and updates. Turn it off for silent mode.
-                        </p>
-                        <button type="button" onclick="openIntro(true)" style="width:auto; padding:8px 14px; font-size:0.82em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; margin-top:12px;">Replay introduction</button>
-                        <button type="button" onclick="startWalkthrough(true)" style="width:auto; padding:8px 14px; font-size:0.82em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; margin-top:12px;">Start interactive walkthrough</button>
-                    </div>
 
-                    <div style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
-                        <label style="font-size:0.85em; color:var(--subtext); display:block; margin-bottom:10px;">Workspace Auto-Refresh Rate</label>
-                        <select id="settingsRefreshRate" onchange="updateRefreshRateSetting()">
-                            <option value="3">Fast (3 seconds)</option>
-                            <option value="10" selected>Balanced (10 seconds)</option>
-                            <option value="30">Slow (30 seconds)</option>
-                        </select>
-                    </div>
-
-                    <div style="margin-top:24px; border-top:1px solid var(--border-color); padding-top:24px;">
-                        <label style="font-size:0.85em; color:var(--subtext); display:block; margin-bottom:8px;">Product Documentation</label>
-                        <p style="font-size:0.85em; color:var(--subtext); margin:0 0 12px 0;">Who Tasko is for, the benefits for managers and employees, and how AI proof checking works.</p>
-                        <a class="quick-link" href="/documentation" target="_blank" rel="noopener" style="display:inline-block; width:auto; margin:0; padding:10px 18px;">Open documentation (.docx)</a>
-                    </div>
-                </div>
-
-                <div id="phoneCard" class="card hidden" style="max-width: 600px;">
-                    <h2>Phone Verification</h2>
-                    <p style="font-size:0.9em; color:var(--subtext);">Verify your phone number to secure your account. We'll text you a 6-digit code.</p>
-
-                    <div id="phoneVerifiedBox" class="hidden" style="margin-top:20px;">
-                        <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
-                            <span class="badge-done"><span class="pulsing-dot"></span>Verified</span>
-                            <b id="phoneMasked"></b>
+                        <div id="settingsPane-notifications" class="settings-pane">
+                            <div class="card settings-card">
+                                <h2>Notifications</h2>
+                                <div class="settings-row">
+                                    <div><b>Sound alerts</b><p>Chime for new notifications, tasks and updates.</p></div>
+                                    <button type="button" id="soundToggle" class="motion-toggle" role="switch" aria-checked="true" onclick="toggleSoundSetting()"><span class="motion-knob"></span></button>
+                                </div>
+                                <div class="settings-row">
+                                    <div><b>Desktop notifications</b><p>Ask the browser to show a notification for new activity.</p></div>
+                                    <button type="button" id="desktopToggle" class="motion-toggle" role="switch" aria-checked="false" onclick="toggleDesktopNotifications()"><span class="motion-knob"></span></button>
+                                </div>
+                                <div class="settings-row">
+                                    <div><b>Auto-refresh rate</b><p>How often this tab checks for new work.</p></div>
+                                    <select id="settingsRefreshRate" onchange="updateRefreshRateSetting()" style="max-width:220px; margin:0;">
+                                        <option value="3">Fast (3 seconds)</option>
+                                        <option value="10" selected>Balanced (10 seconds)</option>
+                                        <option value="30">Slow (30 seconds)</option>
+                                    </select>
+                                </div>
+                                <div class="settings-block">
+                                    <button type="button" onclick="playChime('notification')" style="width:auto; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; padding:8px 14px;">Test chime</button>
+                                    <span id="soundToggleText" class="settings-help" style="margin-left:8px;">Chime on new activity</span>
+                                </div>
+                            </div>
                         </div>
-                        <button type="button" onclick="changePhoneNumber()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); width:auto; padding:10px 18px; box-shadow:none;">Change number</button>
-                    </div>
 
-                    <div id="phoneStepNumber" class="hidden" style="margin-top:20px;">
-                        <label style="font-size:0.85em; color:var(--subtext);">Phone number</label>
-                        <input type="tel" id="phoneInput" placeholder="+91 98765 43210" autocomplete="tel" onkeydown="if(event.key==='Enter') sendPhoneCode()">
-                        <button type="button" onclick="sendPhoneCode()">Send verification code</button>
-                    </div>
+                        <div id="settingsPane-support" class="settings-pane">
+                            <div class="card settings-card">
+                                <h2>Support &amp; tour</h2>
+                                <div class="settings-row">
+                                    <div><b>Send feedback</b><p>Tell us what is working and what is not.</p></div>
+                                    <button type="button" onclick="toggleFeedbackModal()" style="width:auto; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; padding:8px 14px;">Send feedback</button>
+                                </div>
+                                <div class="settings-row">
+                                    <div><b>Product documentation</b><p>Who Tasko is for, benefits and how AI proof checking works.</p></div>
+                                    <a class="quick-link settings-link-btn" href="/documentation" target="_blank" rel="noopener">Open documentation</a>
+                                </div>
+                                <div class="settings-row">
+                                    <div><b>Replay introduction</b><p>See the welcome tour again.</p></div>
+                                    <button type="button" onclick="openIntro(true)" style="width:auto; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; padding:8px 14px;">Replay</button>
+                                </div>
+                                <div class="settings-row">
+                                    <div><b>Interactive walkthrough</b><p>Guided spotlight tour of the workspace.</p></div>
+                                    <button type="button" onclick="startWalkthrough(true)" style="width:auto; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; padding:8px 14px;">Start</button>
+                                </div>
+                                <div class="settings-row">
+                                    <div><b>Command palette</b><p>Search every action quickly. Shortcut: Ctrl / Cmd + K.</p></div>
+                                    <button type="button" onclick="toggleCommandPalette()" style="width:auto; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; padding:8px 14px;">Open</button>
+                                </div>
+                                <div class="settings-legal-links">
+                                    <a href="/terms" target="_blank" rel="noopener">Terms of Service</a>
+                                    <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>
+                                    <a href="/refund" target="_blank" rel="noopener">Refunds &amp; Cancellations</a>
+                                </div>
+                            </div>
+                        </div>
 
-                    <div id="phoneStepCode" class="hidden" style="margin-top:20px;">
-                        <label style="font-size:0.85em; color:var(--subtext);">Enter the code we texted to <b id="phoneSentTo"></b></label>
-                        <input type="text" id="phoneCodeInput" inputmode="numeric" maxlength="10" placeholder="123456" autocomplete="one-time-code" onkeydown="if(event.key==='Enter') verifyPhoneCode()">
-                        <button type="button" onclick="verifyPhoneCode()">Verify</button>
-                        <div style="display:flex; gap:10px; margin-top:12px;">
-                            <button type="button" id="phoneResendBtn" onclick="sendPhoneCode(true)" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); box-shadow:none;">Resend code</button>
-                            <button type="button" onclick="cancelPhoneCode()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); box-shadow:none;">Use a different number</button>
+                        <div id="settingsPane-account" class="settings-pane">
+                            <div class="card settings-card">
+                                <h2>Account</h2>
+                                <div class="settings-row">
+                                    <div><b>Sign out</b><p>Sign out of Tasko on this device.</p></div>
+                                    <button type="button" onclick="window.logout()" style="width:auto; background:rgba(220,38,38,0.12); color:#f87171; border:1px solid rgba(220,38,38,0.3); box-shadow:none; padding:8px 14px;">Logout</button>
+                                </div>
+                                <div class="settings-row">
+                                    <div><b>Sign out of all devices</b><p>Ends every browser session for this account.</p></div>
+                                    <button type="button" onclick="logoutEverywhere()" style="width:auto; background:rgba(220,38,38,0.12); color:#f87171; border:1px solid rgba(220,38,38,0.3); box-shadow:none; padding:8px 14px;">Sign out everywhere</button>
+                                </div>
+                                <p class="settings-help">Signed in as <b id="settingsAccountEmail"></b>. Workspace ID: <b id="settingsAccountWorkspace"></b>.</p>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -4077,7 +4202,10 @@ HTML_TEMPLATE = r"""
                 if (bell) bell.classList.remove("has-new");
             }
             if (increased && value > 0) {
-                if (notifBaselineReady) playChime("notification");
+                if (notifBaselineReady) {
+                    playChime("notification");
+                    showDesktopNotification();
+                }
                 badge.classList.remove("pop");
                 void badge.offsetWidth;
                 badge.classList.add("pop");
@@ -4403,10 +4531,191 @@ HTML_TEMPLATE = r"""
             showToast(currentlyReduced ? "Full animations enabled." : "Reduced motion enabled. The app will stay calm.", "info");
         };
 
+        function initialsFor(name) {
+            const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
+            return (parts[0] || "?").charAt(0).toUpperCase() + ((parts[1] || "").charAt(0).toUpperCase());
+        }
+
+        function paintAvatar(el, name, avatar) {
+            if (!el) return;
+            el.innerHTML = "";
+            if (avatar) {
+                const img = document.createElement("img");
+                img.src = avatar;
+                img.alt = name || "Profile picture";
+                el.appendChild(img);
+            } else {
+                el.textContent = initialsFor(name);
+            }
+        }
+
+        function updateAvatarUI() {
+            if (!currentUser) return;
+            paintAvatar(document.getElementById("sidebarAvatar"), currentUser.name, currentUser.avatar);
+            paintAvatar(document.getElementById("settingsAvatar"), currentUser.name, currentUser.avatar);
+        }
+
+        window.openSettingsTab = function(tab) {
+            const allowed = ["profile", "workspace", "appearance", "notifications", "support", "account"];
+            if (!allowed.includes(tab)) tab = "profile";
+            document.querySelectorAll(".settings-tab").forEach(btn => {
+                btn.classList.toggle("active", btn.dataset.settingsTab === tab);
+            });
+            document.querySelectorAll(".settings-pane").forEach(pane => {
+                pane.classList.toggle("active", pane.id === `settingsPane-${tab}`);
+            });
+            try { localStorage.setItem("tasko_settings_tab", tab); } catch (err) {}
+        };
+
+        window.openSettingsProfile = function() {
+            switchSection("settingsSection", document.getElementById("navSettings"));
+            openSettingsTab("profile");
+        };
+
+        window.uploadProfilePicture = function(input) {
+            const file = input && input.files ? input.files[0] : null;
+            if (!file) return;
+            if (file.size > 3 * 1024 * 1024) {
+                showToast("Please choose an image under 3 MB.", "error");
+                input.value = "";
+                return;
+            }
+            const reader = new FileReader();
+            reader.onload = async () => {
+                showLoader("Saving profile picture...");
+                try {
+                    const res = await apiFetch("/api/profile/avatar", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ image: reader.result })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        showToast(data.error || "Could not save that picture.", "error");
+                        return;
+                    }
+                    currentUser.avatar = data.avatar || "";
+                    localStorage.setItem("tasko_user", JSON.stringify(currentUser));
+                    updateAvatarUI();
+                    showToast("Profile picture updated.");
+                } catch (err) {
+                    showToast("Could not save that picture.", "error");
+                } finally {
+                    hideLoader();
+                    if (input) input.value = "";
+                }
+            };
+            reader.readAsDataURL(file);
+        };
+
+        window.removeProfilePicture = async function() {
+            showLoader("Removing profile picture...");
+            try {
+                const res = await apiFetch("/api/profile/avatar", { method: "DELETE" });
+                if (res.ok) {
+                    currentUser.avatar = "";
+                    localStorage.setItem("tasko_user", JSON.stringify(currentUser));
+                    updateAvatarUI();
+                    showToast("Profile picture removed.");
+                } else {
+                    showToast("Could not remove the picture.", "error");
+                }
+            } catch (err) {
+                showToast("Could not remove the picture.", "error");
+            } finally {
+                hideLoader();
+            }
+        };
+
+        window.logoutEverywhere = async function() {
+            if (!window.confirm("Sign out of Tasko on every device?")) return;
+            try {
+                await apiFetch("/api/logout-all", { method: "POST" });
+            } catch (err) {}
+            window.logout();
+        };
+
+        window.toggleAmbientSetting = function() {
+            const off = !document.documentElement.classList.contains("ambient-off");
+            try { localStorage.setItem("tasko_ambient_off", off ? "1" : "0"); } catch (err) {}
+            applyAmbientSetting();
+            showToast(off ? "Ambient background hidden." : "Ambient background shown.", "info");
+        };
+
+        function applyAmbientSetting() {
+            let off = false;
+            try { off = localStorage.getItem("tasko_ambient_off") === "1"; } catch (err) {}
+            document.documentElement.classList.toggle("ambient-off", off);
+            const toggle = document.getElementById("ambientToggle");
+            if (toggle) toggle.classList.toggle("on", !off);
+        }
+
+        window.toggleClockSetting = function() {
+            const hide = !document.body.classList.contains("hide-clock");
+            try { localStorage.setItem("tasko_hide_clock", hide ? "1" : "0"); } catch (err) {}
+            applyClockSetting();
+            showToast(hide ? "Live clock hidden." : "Live clock shown.", "info");
+        };
+
+        function applyClockSetting() {
+            let hide = false;
+            try { hide = localStorage.getItem("tasko_hide_clock") === "1"; } catch (err) {}
+            document.body.classList.toggle("hide-clock", hide);
+            const toggle = document.getElementById("clockToggle");
+            if (toggle) toggle.classList.toggle("on", !hide);
+        }
+
+        window.toggleDesktopNotifications = function() {
+            const on = document.getElementById("desktopToggle").classList.contains("on");
+            if (on) {
+                try { localStorage.setItem("tasko_desktop_notifications", "0"); } catch (err) {}
+                applyDesktopSetting();
+                showToast("Desktop notifications off.", "info");
+                return;
+            }
+            if (!("Notification" in window)) {
+                showToast("This browser does not support desktop notifications.", "info");
+                return;
+            }
+            Notification.requestPermission().then(permission => {
+                if (permission === "granted") {
+                    try { localStorage.setItem("tasko_desktop_notifications", "1"); } catch (err) {}
+                    applyDesktopSetting();
+                    showToast("Desktop notifications on.", "info");
+                } else {
+                    showToast("Permission was not granted by the browser.", "error");
+                }
+            });
+        };
+
+        function applyDesktopSetting() {
+            let on = false;
+            try { on = localStorage.getItem("tasko_desktop_notifications") === "1"; } catch (err) {}
+            if (!("Notification" in window) || Notification.permission !== "granted") on = false;
+            const toggle = document.getElementById("desktopToggle");
+            if (toggle) toggle.classList.toggle("on", on);
+        }
+
+        function showDesktopNotification() {
+            let on = false;
+            try { on = localStorage.getItem("tasko_desktop_notifications") === "1"; } catch (err) {}
+            if (!on || document.hidden || !("Notification" in window) || Notification.permission !== "granted") return;
+            try {
+                const n = new Notification("Tasko", { body: "You have new activity in your workspace." });
+                n.onclick = () => { window.focus(); n.close(); };
+            } catch (err) {}
+        }
+
         window.addEventListener("DOMContentLoaded", () => {
             initMotionEffects();
             applyMotionPreference();
             applySoundSetting();
+            applyAmbientSetting();
+            applyClockSetting();
+            applyDesktopSetting();
+            let savedSettingsTab = "profile";
+            try { savedSettingsTab = localStorage.getItem("tasko_settings_tab") || "profile"; } catch (err) {}
+            openSettingsTab(savedSettingsTab);
             if (currentTheme === "light") {
                 document.body.classList.add("light-theme");
             }
@@ -5132,6 +5441,17 @@ HTML_TEMPLATE = r"""
             document.getElementById("sidebarUserRole").innerText = currentUser.role;
             document.getElementById("sidebarUserStance").innerText = currentUser.stance ? `Stance: ${currentUser.stance}` : "";
             document.getElementById("brandCompanyName").innerText = currentUser.company_name || "Tasko Workspace";
+            const profileName = document.getElementById("settingsProfileName");
+            if (profileName) profileName.innerText = currentUser.name || "";
+            const profileEmail = document.getElementById("settingsProfileEmail");
+            if (profileEmail) profileEmail.innerText = currentUser.email || "";
+            const profileRole = document.getElementById("settingsProfileRole");
+            if (profileRole) profileRole.innerText = (currentUser.stance || currentUser.role || "") + " · " + (currentUser.role || "");
+            const accountEmail = document.getElementById("settingsAccountEmail");
+            if (accountEmail) accountEmail.innerText = currentUser.email || "";
+            const accountWorkspace = document.getElementById("settingsAccountWorkspace");
+            if (accountWorkspace) accountWorkspace.innerText = currentUser.company_id || "";
+            updateAvatarUI();
             document.getElementById("settingsCompanyName").value = currentUser.company_name || "MyCorp";
             document.getElementById("settingsCompanyId").value = currentUser.company_id || "";
             const navTeams = document.getElementById("navTeams");
@@ -8729,6 +9049,59 @@ def logout_session():
     return response
 
 
+@app.route("/api/profile/avatar", methods=["POST", "DELETE"])
+@require_auth
+def profile_avatar():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    if request.method == "DELETE":
+        with get_db() as conn:
+            conn.execute("UPDATE users SET avatar = '' WHERE email = ?", (user["email"],))
+        return jsonify({"success": True, "avatar": ""})
+    if is_rate_limited("avatar", user["email"], 10, 300):
+        return jsonify({"error": "Please wait a moment before changing your picture again."}), 429
+    image = get_body().get("image")
+    if not isinstance(image, str) or not image.strip():
+        return jsonify({"error": "Choose an image first."}), 400
+    encoded = image.strip()
+    if encoded.startswith("data:"):
+        encoded = encoded.split(",", 1)[1] if "," in encoded else ""
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return jsonify({"error": "That image could not be read."}), 400
+    if not raw or len(raw) > 3 * 1024 * 1024:
+        return jsonify({"error": "Please use an image under 3 MB."}), 413
+    try:
+        with Image.open(io.BytesIO(raw)) as opened:
+            img = ImageOps.exif_transpose(opened).convert("RGBA")
+            img = ImageOps.fit(img, (256, 256), method=Image.LANCZOS)
+            flat = Image.new("RGB", img.size, (11, 15, 23))
+            flat.paste(img, mask=img.split()[-1])
+            out = io.BytesIO()
+            flat.save(out, "JPEG", quality=86, optimize=True)
+    except Exception:
+        return jsonify({"error": "That file is not a valid image."}), 400
+    avatar = "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+    with get_db() as conn:
+        conn.execute("UPDATE users SET avatar = ? WHERE email = ?", (avatar, user["email"]))
+    return jsonify({"success": True, "avatar": avatar})
+
+
+@app.route("/api/logout-all", methods=["POST"])
+@require_auth
+def logout_everywhere():
+    user = request.current_user
+    with get_db() as conn:
+        conn.execute("UPDATE users SET token_version = COALESCE(token_version, 0) + 1 WHERE email = ?",
+                     (user["email"],))
+    response = jsonify({"success": True})
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/", secure=request.is_secure,
+                           httponly=True, samesite="Lax")
+    return response
+
+
 @app.route("/api/check-status", methods=["GET"])
 @require_auth
 def check_status():
@@ -8746,6 +9119,7 @@ def check_status():
             "stance": user["stance"],
             "permissions": user["permissions"],
             "phone_verified": user.get("phone_verified", False),
+            "avatar": user.get("avatar", ""),
             "flow": flow,
         })
     return jsonify({"status": "Pending", "name": user["name"], "role": user["role"]})
@@ -8833,7 +9207,8 @@ def get_data():
             "permissions": user["permissions"],
             "company_id": user["company_id"],
             "company_name": user["company_name"],
-            "phone_verified": user.get("phone_verified", False)
+            "phone_verified": user.get("phone_verified", False),
+            "avatar": user.get("avatar", "")
         }
     }
     response = jsonify(payload)
