@@ -369,7 +369,8 @@ def test_settings_sections_and_controls_are_present(client):
     for marker in ("settingsPane-profile", "settingsPane-workspace", "settingsPane-appearance",
                    "settingsPane-notifications", "settingsPane-support", "settingsPane-account",
                    "openSettingsTab", "uploadProfilePicture", "logoutEverywhere", "settingsAvatar",
-                   "settingsAccountEmail", "settings-legal-links"):
+                   "settingsAccountEmail", "settings-legal-links", "deleteAccountModal",
+                   "openDeleteAccountDialog", "submitDeleteAccount"):
         assert marker in page, marker
 
 
@@ -378,6 +379,59 @@ def test_sign_out_everywhere_revokes_the_session(client):
     response = client.post("/api/logout-all", headers=auth(ceo["token"]))
     assert response.status_code == 200
     assert client.get("/api/data", headers=auth(ceo["token"])).status_code == 401
+
+
+def test_employee_can_delete_their_own_account(client):
+    ceo = signup(client, "Boss", "bossdel@flow.test", company_name="Delete Co")
+    employee = signup(client, "Worker", "workerdel@flow.test", role="Employee",
+                      company_id=str(ceo["user"]["company_id"]))
+    approved = client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": "workerdel@flow.test", "stance": "Team Member", "permissions": ["view_logs"]})
+    assert approved.status_code == 200
+    wrong = client.post("/api/account/delete", headers=auth(employee["token"]), json={
+        "mode": "account", "confirm": "DELETE", "password": "wrong"})
+    assert wrong.status_code == 401
+    deleted = client.post("/api/account/delete", headers=auth(employee["token"]), json={
+        "mode": "account", "confirm": "DELETE", "password": "correct-horse-battery"})
+    assert deleted.status_code == 200, deleted.data
+    assert client.get("/api/data", headers=auth(employee["token"])).status_code == 401
+    assert client.get("/api/data", headers=auth(ceo["token"])).status_code == 200
+
+
+def test_ceo_can_delete_workspace_only_with_the_exact_name(client):
+    ceo = signup(client, "Owner", "ownerdel@flow.test", company_name="Delete Workspace Co")
+    client.post("/api/tasks", headers=auth(ceo["token"]), json={"title": "Gone", "assigned_to": "Owner"})
+    wrong = client.post("/api/account/delete", headers=auth(ceo["token"]), json={
+        "mode": "workspace", "confirm": "wrong name", "password": "correct-horse-battery"})
+    assert wrong.status_code == 400
+    deleted = client.post("/api/account/delete", headers=auth(ceo["token"]), json={
+        "mode": "workspace", "confirm": "Delete Workspace Co", "password": "correct-horse-battery"})
+    assert deleted.status_code == 200, deleted.data
+    with Tasko.get_db() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE company_id = ?",
+                            (str(ceo["user"]["company_id"]),)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM tasks WHERE company_id = ?",
+                            (str(ceo["user"]["company_id"]),)).fetchone()[0] == 0
+
+
+def test_ceo_can_delete_only_their_account_and_keep_workspace(client):
+    ceo = signup(client, "Solo", "solodel@flow.test", company_name="Solo Keep Co")
+    other = signup(client, "Other", "otherkeep@flow.test", role="Employee",
+                   company_id=str(ceo["user"]["company_id"]))
+    client.post("/api/tasks", headers=auth(ceo["token"]), json={"title": "Keep me", "assigned_to": "Solo"})
+    deleted = client.post("/api/account/delete", headers=auth(ceo["token"]), json={
+        "mode": "account", "confirm": "DELETE", "password": "correct-horse-battery"})
+    assert deleted.status_code == 200, deleted.data
+    with Tasko.get_db() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM tasks WHERE company_id = ?",
+                            (str(ceo["user"]["company_id"]),)).fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE company_id = ?",
+                            (str(ceo["user"]["company_id"]),)).fetchone()[0] == 1
+
+
+def test_account_delete_requires_authentication(client):
+    assert Tasko.app.test_client().post("/api/account/delete", json={
+        "mode": "account", "confirm": "DELETE", "password": "x"}).status_code == 401
 
 
 def test_http_only_cookie_session_and_logout(client):

@@ -19,7 +19,7 @@ import time
 from collections import defaultdict, deque
 from contextlib import contextmanager
 from functools import wraps
-from urllib.parse import urlencode, urlparse, urlsplit
+from urllib.parse import urlencode, urlparse
 
 import jwt
 import requests
@@ -2651,7 +2651,6 @@ HTML_TEMPLATE = r"""
             .sidebar-footer { align-items: center; flex-wrap: nowrap !important; }
             .sidebar-user { min-width: 0; flex: 1; }
             .sidebar-user #sidebarUserStance { margin-bottom: 0; }
-            .sidebar-footer .sidebar-extra { display: none; }
             .sidebar-footer .sidebar-logout { width: auto !important; margin: 0; padding: 7px 12px; }
             .main-content { padding: 20px; overflow: visible; }
             .card { padding: 20px; }
@@ -2820,7 +2819,6 @@ HTML_TEMPLATE = r"""
             -webkit-mask-image: radial-gradient(circle at 50% 38%, #000 0%, transparent 74%);
             mask-image: radial-gradient(circle at 50% 38%, #000 0%, transparent 74%);
         }
-        @keyframes gridDrift { to { background-position: 46px 46px, 46px 46px; } }
 
         @keyframes sectionReveal {
             from { opacity: 0; transform: translateY(22px) scale(0.985); }
@@ -2973,6 +2971,12 @@ HTML_TEMPLATE = r"""
             .settings-tab { width: auto; white-space: nowrap; flex: 0 0 auto; }
             .settings-row { align-items: flex-start; }
         }
+
+        .delete-option { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--input-bg); cursor: pointer; font-size: 0.84em; }
+        .delete-option input { width: auto; margin: 2px 0 0; accent-color: var(--accent); }
+        .delete-option b { display: block; color: var(--text-color); font-size: 0.95em; }
+        .delete-option small { display: block; margin-top: 3px; color: var(--subtext); line-height: 1.45; }
+        .delete-option:has(input:checked) { border-color: rgba(248,113,113,0.55); background: rgba(248,113,113,0.07); }
 
         .motion-toggle {
             width: 48px !important; height: 26px !important; min-width: 48px; padding: 0 !important;
@@ -3722,6 +3726,10 @@ HTML_TEMPLATE = r"""
                                     <div><b>Sign out of all devices</b><p>Ends every browser session for this account.</p></div>
                                     <button type="button" onclick="logoutEverywhere()" style="width:auto; background:rgba(220,38,38,0.12); color:#f87171; border:1px solid rgba(220,38,38,0.3); box-shadow:none; padding:8px 14px;">Sign out everywhere</button>
                                 </div>
+                                <div class="settings-row">
+                                    <div><b>Delete account</b><p>Permanently remove your account. A CEO can also delete the whole workspace.</p></div>
+                                    <button type="button" onclick="openDeleteAccountDialog()" style="width:auto; background:rgba(220,38,38,0.18); color:#f87171; border:1px solid rgba(220,38,38,0.4); box-shadow:none; padding:8px 14px;">Delete account</button>
+                                </div>
                                 <p class="settings-help">Signed in as <b id="settingsAccountEmail"></b>. Workspace ID: <b id="settingsAccountWorkspace"></b>.</p>
                             </div>
                         </div>
@@ -3772,6 +3780,35 @@ HTML_TEMPLATE = r"""
                 <button type="button" id="tourBack" class="tour-back" onclick="tourBack()">Back</button>
                 <button type="button" class="tour-skip" onclick="closeWalkthrough()">Skip</button>
                 <button type="button" id="tourNextBtn" onclick="tourNext()">Next</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="deleteAccountModal" class="intro-modal hidden" role="dialog" aria-modal="true" aria-labelledby="deleteAccountTitle">
+        <div class="intro-card" style="max-width:560px;">
+            <div class="intro-kicker" style="color:#f87171;">Danger zone</div>
+            <h2 id="deleteAccountTitle" style="margin-top:10px;">Delete account</h2>
+            <p id="deleteAccountIntro">This permanently removes your account and cannot be undone.</p>
+            <div id="deleteAccountModes" style="margin-top:16px; display:flex; flex-direction:column; gap:10px;">
+                <label class="delete-option">
+                    <input type="radio" name="deleteMode" value="account" checked onchange="updateDeleteMode()">
+                    <span><b>Delete my account only</b><small id="deleteAccountOnlyNote">Your tasks and workspace history stay with the team.</small></span>
+                </label>
+                <label class="delete-option" id="deleteWorkspaceOption">
+                    <input type="radio" name="deleteMode" value="workspace" onchange="updateDeleteMode()">
+                    <span><b>Delete the entire workspace</b><small>Removes every member, task, proof, chat, plan and log. This cannot be undone.</small></span>
+                </label>
+            </div>
+            <div class="settings-block">
+                <label class="settings-label" id="deleteConfirmLabel">Type DELETE to confirm</label>
+                <input type="text" id="deleteAccountConfirm" autocomplete="off" placeholder="DELETE">
+                <label class="settings-label">Your password</label>
+                <input type="password" id="deleteAccountPassword" autocomplete="current-password" placeholder="Current password">
+                <p id="deleteAccountError" class="settings-help" style="color:#f87171; min-height:18px;"></p>
+                <div class="intro-actions" style="justify-content:flex-end;">
+                    <button type="button" class="intro-skip" onclick="closeDeleteAccountDialog()">Cancel</button>
+                    <button type="button" id="deleteAccountSubmit" onclick="submitDeleteAccount()" style="width:auto; background:#b91c1c; color:#fff; padding:8px 14px;">Delete account</button>
+                </div>
             </div>
         </div>
     </div>
@@ -4705,6 +4742,90 @@ HTML_TEMPLATE = r"""
                 n.onclick = () => { window.focus(); n.close(); };
             } catch (err) {}
         }
+
+        window.openDeleteAccountDialog = function() {
+            if (!currentUser) return;
+            const isCEO = currentUser.role === "CEO";
+            document.getElementById("deleteWorkspaceOption").classList.toggle("hidden", !isCEO);
+            document.getElementById("deleteAccountOnlyNote").textContent = isCEO
+                ? "The workspace and its data stay, but it will no longer have a CEO."
+                : "Your tasks and workspace history stay with the team.";
+            const accountRadio = document.querySelector('input[name="deleteMode"][value="account"]');
+            if (accountRadio) accountRadio.checked = true;
+            document.getElementById("deleteAccountConfirm").value = "";
+            document.getElementById("deleteAccountPassword").value = "";
+            document.getElementById("deleteAccountError").textContent = "";
+            window.updateDeleteMode();
+            const modal = document.getElementById("deleteAccountModal");
+            modal.classList.remove("hidden");
+            modal.setAttribute("aria-hidden", "false");
+            setTimeout(() => document.getElementById("deleteAccountConfirm").focus(), 30);
+        };
+
+        window.closeDeleteAccountDialog = function() {
+            const modal = document.getElementById("deleteAccountModal");
+            if (!modal) return;
+            modal.classList.add("hidden");
+            modal.setAttribute("aria-hidden", "true");
+            document.getElementById("deleteAccountPassword").value = "";
+        };
+
+        window.updateDeleteMode = function() {
+            const mode = (document.querySelector('input[name="deleteMode"]:checked') || {}).value || "account";
+            const label = document.getElementById("deleteConfirmLabel");
+            const input = document.getElementById("deleteAccountConfirm");
+            const note = document.getElementById("deleteAccountOnlyNote");
+            if (mode === "workspace") {
+                label.textContent = `Type the workspace name exactly: ${currentUser.company_name || ""}`;
+                input.placeholder = currentUser.company_name || "Workspace name";
+            } else {
+                label.textContent = "Type DELETE to confirm";
+                input.placeholder = "DELETE";
+                note.textContent = currentUser.role === "CEO"
+                    ? "The workspace and its data stay, but it will no longer have a CEO."
+                    : "Your tasks and workspace history stay with the team.";
+            }
+            document.getElementById("deleteAccountError").textContent = "";
+        };
+
+        window.submitDeleteAccount = async function() {
+            const mode = (document.querySelector('input[name="deleteMode"]:checked') || {}).value || "account";
+            const confirm = document.getElementById("deleteAccountConfirm").value.trim();
+            const password = document.getElementById("deleteAccountPassword").value;
+            const errorEl = document.getElementById("deleteAccountError");
+            const btn = document.getElementById("deleteAccountSubmit");
+            errorEl.textContent = "";
+            if (!password) { errorEl.textContent = "Enter your password."; return; }
+            if (mode === "workspace" && confirm !== (currentUser.company_name || "")) {
+                errorEl.textContent = "Type the workspace name exactly."; return;
+            }
+            if (mode === "account" && confirm !== "DELETE") {
+                errorEl.textContent = "Type DELETE to confirm."; return;
+            }
+            if (mode === "workspace" && !window.confirm("Delete the entire workspace and all of its data? This cannot be undone.")) return;
+            btn.disabled = true;
+            showLoader(mode === "workspace" ? "Deleting workspace..." : "Deleting account...");
+            try {
+                const res = await apiFetch("/api/account/delete", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ mode, confirm, password })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    errorEl.textContent = data.error || "Could not delete the account.";
+                    return;
+                }
+                closeDeleteAccountDialog();
+                showToast(mode === "workspace" ? "Workspace deleted." : "Account deleted.");
+                window.logout();
+            } catch (err) {
+                errorEl.textContent = "Network error. Please try again.";
+            } finally {
+                hideLoader();
+                btn.disabled = false;
+            }
+        };
 
         window.addEventListener("DOMContentLoaded", () => {
             initMotionEffects();
@@ -9102,6 +9223,87 @@ def logout_everywhere():
     return response
 
 
+@app.route("/api/account/delete", methods=["POST"])
+@require_auth
+def delete_own_account():
+    """Delete the caller's account, optionally with the whole workspace for a CEO.
+
+    mode=account   -> remove only this user (workspace data stays)
+    mode=workspace -> CEO only: remove the whole workspace and every member
+    """
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    if is_rate_limited("delete_account", user["email"], 5, 300):
+        return jsonify({"error": "Too many attempts. Please wait a few minutes."}), 429
+
+    data = get_body()
+    password = str(data.get("password") or "")
+    mode = str(data.get("mode") or "account").strip().lower()
+    confirm = str(data.get("confirm") or "").strip()
+    company_id = str(user["company_id"])
+
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM users WHERE email = ?", (user["email"],)).fetchone()
+        if not row or not check_password_hash(row["password_hash"], password):
+            return jsonify({"error": "Incorrect password."}), 401
+        if mode not in ("account", "workspace"):
+            return jsonify({"error": "Invalid delete mode."}), 400
+        if mode == "workspace" and row["role"] != "CEO":
+            return jsonify({"error": "Only the CEO can delete the workspace."}), 403
+        if mode == "workspace":
+            if confirm != str(user.get("company_name") or ""):
+                return jsonify({"error": "Type the workspace name exactly to confirm."}), 400
+        else:
+            if confirm != "DELETE":
+                return jsonify({"error": "Type DELETE to confirm."}), 400
+
+        if mode == "workspace":
+            proofs = [r["proof_path"] for r in conn.execute(
+                "SELECT proof_path FROM tasks WHERE company_id = ? AND proof_path != ''",
+                (company_id,)).fetchall()]
+            emails = [r["email"] for r in conn.execute(
+                "SELECT email FROM users WHERE company_id = ?", (company_id,)).fetchall()]
+            routine_ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM routines WHERE company_id = ?", (company_id,)).fetchall()]
+            placeholders = ",".join("?" for _ in emails) or "''"
+            if emails:
+                conn.execute(f"DELETE FROM notification_reads WHERE user_email IN ({placeholders})", emails)
+                conn.execute(f"DELETE FROM email_log WHERE email IN ({placeholders})", emails)
+                conn.execute(f"DELETE FROM sms_log WHERE email IN ({placeholders})", emails)
+                conn.execute(f"DELETE FROM password_resets WHERE email IN ({placeholders})", emails)
+            if routine_ids:
+                marks = ",".join("?" for _ in routine_ids)
+                conn.execute(f"DELETE FROM daily_logs WHERE routine_id IN ({marks})", routine_ids)
+            for table in ("team_members", "teams", "tasks", "routines", "history", "messages",
+                          "plan_requests", "checkout_sessions", "ai_log", "workspace_plans",
+                          "pending_signups", "users"):
+                conn.execute(f"DELETE FROM {table} WHERE company_id = ?", (company_id,))
+        else:
+            # Remove only personal records. Tasks and workspace history stay for the team.
+            conn.execute("DELETE FROM team_members WHERE employee_email = ?", (user["email"],))
+            conn.execute("DELETE FROM notification_reads WHERE user_email = ?", (user["email"],))
+            conn.execute("DELETE FROM plan_requests WHERE employee_email = ?", (user["email"],))
+            conn.execute("DELETE FROM pending_signups WHERE email = ?", (user["email"],))
+            conn.execute("DELETE FROM email_log WHERE email = ?", (user["email"],))
+            conn.execute("DELETE FROM sms_log WHERE email = ?", (user["email"],))
+            conn.execute("DELETE FROM password_resets WHERE email = ?", (user["email"],))
+            conn.execute("DELETE FROM users WHERE email = ?", (user["email"],))
+            log_history(conn, company_id, f"{user['name']} deleted their account")
+
+    if mode == "workspace":
+        for proof_path in proofs:
+            try:
+                os.remove(os.path.join(PROOFS_DIR, os.path.basename(proof_path)))
+            except OSError:
+                pass
+
+    response = jsonify({"success": True, "mode": mode})
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/", secure=request.is_secure,
+                           httponly=True, samesite="Lax")
+    return response
+
+
 @app.route("/api/check-status", methods=["GET"])
 @require_auth
 def check_status():
@@ -9598,12 +9800,10 @@ def verify_proof():
     model_retired = True
     timed_out = False
     fatal_auth = False
-    last_failure = ""
     deadline = time.monotonic() + AI_TOTAL_TIMEOUT_SECONDS
     for model_name in GEMINI_MODELS:
         if time.monotonic() >= deadline:
             timed_out = True
-            last_failure = "total ai deadline exceeded"
             app.logger.warning("Gemini verification deadline exceeded before model %s", model_name)
             break
         try:
@@ -9625,7 +9825,6 @@ def verify_proof():
             app.logger.exception("Gemini verification failed with model %s", model_name)
             evaluation = None
             message = str(exc).lower()
-            last_failure = message
             if any(marker in message for marker in
                    ("api key", "api_key", "unauthenticated", "permission denied", "forbidden")):
                 fatal_auth = True
