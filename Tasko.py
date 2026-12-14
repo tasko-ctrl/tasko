@@ -2121,8 +2121,8 @@ HTML_TEMPLATE = r"""
             }
         } catch (err) {}
     </script>
-    <link rel="icon" type="image/png" href="/favicon.ico">
-    <link rel="apple-touch-icon" href="/favicon.ico">
+    <link rel="icon" type="image/png" href="/favicon.ico?v=3">
+    <link rel="apple-touch-icon" href="/favicon.ico?v=3">
     
 
     <style>
@@ -2156,10 +2156,10 @@ HTML_TEMPLATE = r"""
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg-color); color: var(--text-color); margin: 0; display: flex; height: 100vh; overflow: hidden; transition: background 0.4s var(--ease-out-expo), color 0.4s var(--ease-out-expo); }
         
         .sidebar { width: 265px; min-width: 265px; background: var(--bg-color); border-right: 1px solid var(--border-color); display: flex; flex-direction: column; padding: 24px; box-sizing: border-box; height: 100vh; transition: width 0.3s var(--ease-out-expo), background 0.3s, border-color 0.3s; }
-        .sidebar-brand { font-size: 1.15em; font-weight: 600; display: flex; align-items: center; gap: 10px; margin-bottom: 32px; color: var(--text-color); letter-spacing: -0.01em; animation: fadeInDown 0.5s var(--ease-out-expo); }
-        .sidebar-menu { display: flex; flex-direction: column; gap: 4px; flex: 1; overflow-y: auto; }
+        .sidebar-brand { font-size: 1.15em; font-weight: 600; display: flex; align-items: center; gap: 10px; margin-bottom: 32px; color: var(--text-color); letter-spacing: -0.01em; animation: fadeInDown 0.5s var(--ease-out-expo); flex-shrink: 0; }
+        .sidebar-menu { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
         
-        .nav-item { padding: 10px 14px; border-radius: 8px; cursor: pointer; color: var(--subtext); font-weight: 500; font-size: 0.875em; transition: background 0.2s ease, color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease; border: none; background: transparent; text-align: left; width: 100%; display: flex; align-items: center; gap: 10px; box-sizing: border-box; position: relative; overflow: hidden; }
+        .nav-item { padding: 10px 14px; border-radius: 8px; cursor: pointer; color: var(--subtext); font-weight: 500; font-size: 0.875em; line-height: 1.3; white-space: nowrap; transition: background 0.2s ease, color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease; border: none; background: transparent; box-shadow: none; text-align: left; width: 100%; display: flex; align-items: center; gap: 10px; box-sizing: border-box; position: relative; overflow: hidden; }
         .nav-item::after { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); transform: scaleY(0); transition: transform 0.2s ease; border-radius: 0 2px 2px 0; transform-origin: bottom; }
         .nav-item:hover { background: rgba(255,255,255,0.03); color: var(--text-color); }
         .nav-item.active { background: rgba(94, 106, 210, 0.1); color: var(--text-color); border: none; box-shadow: none; transform: none; }
@@ -2369,7 +2369,8 @@ HTML_TEMPLATE = r"""
             animation: slideInLeft 0.6s var(--ease-out-expo) backwards;
             background-image: none;
         }
-        .sidebar-menu .nav-item { animation: none; }
+        .sidebar-menu .nav-item { animation: none; flex: 0 0 auto; min-height: 40px; }
+        .sidebar-footer { flex-shrink: 0; }
         .nav-item::before { display: none; }
         .nav-item:hover::before { opacity: 0; }
         .nav-item.active { animation: none; }
@@ -2795,15 +2796,7 @@ HTML_TEMPLATE = r"""
         .flow-feature.unlocked .flow-dot { animation: softGlow 2.2s ease-in-out infinite; }
         .flow-status-badge.active { animation: softGlow 2.6s ease-in-out infinite; }
 
-        /* --- 3D motion layer --- */
-        #cursorGlow {
-            position: fixed; left: 0; top: 0; width: 300px; height: 300px; border-radius: 50%;
-            pointer-events: none; z-index: 1; opacity: 0;
-            background: radial-gradient(circle, rgba(94,106,210,0.16), rgba(139,92,246,0.05) 44%, transparent 70%);
-            transform: translate3d(-50%, -50%, 0); transition: opacity 0.25s var(--ease-out-expo);
-        }
-        body.cursor-active #cursorGlow { opacity: 1; }
-        @media (hover: none), (pointer: coarse) { #cursorGlow { display: none; } }
+        /* --- 3D card tilt layer --- */
 
         .main-content::after {
             content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
@@ -2942,7 +2935,6 @@ HTML_TEMPLATE = r"""
             transition-duration: 0.001ms !important;
             scroll-behavior: auto !important;
         }
-        html.reduce-motion #cursorGlow,
         html.reduce-motion .confetti-piece { display: none !important; }
         html.reduce-motion .main-content::before,
         html.reduce-motion .main-content::after { animation: none !important; }
@@ -2953,7 +2945,6 @@ HTML_TEMPLATE = r"""
     </style>
 </head>
 <body>
-    <div id="cursorGlow" aria-hidden="true"></div>
     <div id="toastContainer" aria-live="polite" aria-atomic="true" role="status"></div>
     <div id="appScrollProgress"></div>
     <div id="globalLoader">
@@ -3547,7 +3538,7 @@ HTML_TEMPLATE = r"""
                             <span id="motionToggleText" style="font-size:0.85em; color:var(--subtext);">Full animations</span>
                         </div>
                         <p style="font-size:0.8em; color:var(--subtext); margin:10px 0 0; line-height:1.6;">
-                            Turn this off for a calmer, almost-static app (no 3D tilt, confetti, cursor light or section transitions).
+                            Turn this off for a calmer, almost-static app (no 3D tilt, confetti or section transitions).
                         </p>
                     </div>
 
@@ -4313,13 +4304,12 @@ HTML_TEMPLATE = r"""
                 setTimeout(() => ripple.remove(), 700);
             });
 
-            // 3D pointer layer: cursor light, card tilt and spotlight.
+            // 3D pointer layer: card tilt and spotlight.
             {
                 let frame = null;
                 let lastEvent = null;
                 let tiltTarget = null;
                 let activeTilt = null;
-                const glow = document.getElementById("cursorGlow");
                 const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
                 const resetTilt = (el) => {
                     if (!el) return;
@@ -4330,12 +4320,10 @@ HTML_TEMPLATE = r"""
                 document.addEventListener("pointermove", (event) => {
                     if (event.pointerType === "touch") return;
                     if (motionIsReduced()) {
-                        document.body.classList.remove("cursor-active");
                         if (activeTilt) resetTilt(activeTilt);
                         activeTilt = null;
                         return;
                     }
-                    document.body.classList.add("cursor-active");
                     lastEvent = event;
                     tiltTarget = event.target && event.target.closest
                         ? event.target.closest(".card, .flow-tier, .task-card, .kanban-col, .notif-item")
@@ -4346,10 +4334,6 @@ HTML_TEMPLATE = r"""
                     frame = requestAnimationFrame(() => {
                         frame = null;
                         if (!lastEvent) return;
-                        if (glow) {
-                            glow.style.transform =
-                                `translate3d(${lastEvent.clientX - 150}px, ${lastEvent.clientY - 150}px, 0)`;
-                        }
                         if (finePointer && tiltTarget) {
                             tiltTarget.classList.add("is-tilting");
                             const rect = tiltTarget.getBoundingClientRect();
@@ -4371,7 +4355,6 @@ HTML_TEMPLATE = r"""
                     if (el && !el.contains(event.relatedTarget)) resetTilt(el);
                 }, { passive: true });
                 document.addEventListener("mouseleave", () => {
-                    document.body.classList.remove("cursor-active");
                     if (activeTilt) resetTilt(activeTilt);
                     activeTilt = null;
                 });
@@ -4408,7 +4391,6 @@ HTML_TEMPLATE = r"""
             const label = document.getElementById("motionToggleText");
             if (label) label.textContent = reduced ? "Reduced motion" : "Full animations";
             if (reduced) {
-                document.body.classList.remove("cursor-active");
                 document.querySelectorAll(".is-tilting").forEach(el => el.classList.remove("is-tilting"));
                 document.querySelectorAll(".confetti-piece").forEach(el => el.remove());
             }
@@ -7236,7 +7218,7 @@ DEMO_HTML = r"""<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Tasko Live Demo - Sample Workspace</title>
-<link rel="icon" href="/favicon.ico">
+<link rel="icon" href="/favicon.ico?v=3">
 <style>
   :root { --bg:#07090e; --panel:#0f1523; --panel2:#0b111c; --line:#1a2234; --text:#ededef;
           --sub:#8a95a5; --accent:#5e6ad2; --accent2:#8b5cf6; --green:#34d399; --amber:#fbbf24; --red:#f87171; }
@@ -7450,7 +7432,7 @@ def render_legal_document(title, intro, sections):
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{title} - Tasko Workspace</title>
-    <link rel="icon" href="/favicon.ico">
+    <link rel="icon" href="/favicon.ico?v=3">
     <style>
         :root {{ --bg:#07090e; --card:#0f1523; --border:#1a2234; --text:#ededef; --sub:#8a95a5; --accent:#5e6ad2; }}
         * {{ box-sizing: border-box; }}
@@ -7472,7 +7454,7 @@ def render_legal_document(title, intro, sections):
 </head>
 <body>
     <div class="wrap">
-        <a class="brand" href="/"><img src="/favicon.ico" alt="Tasko logo">Tasko <span>Workspace</span></a>
+        <a class="brand" href="/"><img src="/favicon.ico?v=3" alt="Tasko logo">Tasko <span>Workspace</span></a>
         <div class="card">
             <h1>{title}</h1>
             <div class="updated">Last updated: {LEGAL_UPDATED}</div>
@@ -7721,14 +7703,14 @@ def render_admin_page(title, content, script=""):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow, noarchive">
     <title>{html_lib.escape(title)} - Tasko Admin</title>
-    <link rel="icon" href="/favicon.ico">
+    <link rel="icon" href="/favicon.ico?v=3">
     <style>{ADMIN_CSS}</style>
 </head>
 <body>
     <div class="wrap">
         <div class="admin-head">
             <div class="brand">
-                <img src="/favicon.ico" alt="Tasko">
+                <img src="/favicon.ico?v=3" alt="Tasko">
                 <span>Tasko Admin</span>
                 <span class="tag">PC LOCKED</span>
             </div>
@@ -8207,10 +8189,12 @@ def api_notifications_read_all():
 
 def build_favicon_png():
     size = 256
-    img = Image.new("RGBA", (size, size), (11, 15, 23, 255))
+    # Transparent corners: the browser tab should render a rounded tile, not a square.
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle([16, 16, 240, 240], radius=56, fill=(15, 21, 35, 255), outline=(94, 106, 210, 255), width=8)
-    draw.line([(72, 136), (112, 176), (184, 88)], fill=(94, 106, 210, 255), width=20, joint="curve")
+    draw.rounded_rectangle([8, 8, 248, 248], radius=64, fill=(11, 15, 23, 255),
+                           outline=(94, 106, 210, 255), width=8)
+    draw.line([(72, 136), (112, 176), (184, 88)], fill=(94, 106, 210, 255), width=22, joint="curve")
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
