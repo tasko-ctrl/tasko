@@ -364,6 +364,34 @@ def test_profile_avatar_upload_and_remove(client):
     assert Tasko.app.test_client().post("/api/profile/avatar", json={"image": data_url}).status_code == 401
 
 
+def test_pwa_manifest_icons_and_service_worker(client):
+    manifest = client.get("/manifest.webmanifest")
+    assert manifest.status_code == 200
+    assert "manifest+json" in manifest.content_type
+    data = manifest.get_json()
+    assert data["start_url"] == "/app?source=pwa"
+    assert data["display"] == "standalone"
+    assert any(icon["sizes"] == "512x512" for icon in data["icons"])
+    service_worker = client.get("/sw.js")
+    assert service_worker.status_code == 200
+    assert service_worker.headers.get("Service-Worker-Allowed") == "/"
+    assert b"fetch" in service_worker.data
+    for path, expected in (("/icon-192.png", (192, 192)), ("/icon-512.png", (512, 512)),
+                           ("/icon-180.png", (180, 180)), ("/icon-maskable-512.png", (512, 512))):
+        icon = client.get(path)
+        assert icon.status_code == 200, path
+        with Image.open(io.BytesIO(icon.data)) as img:
+            assert img.size == expected, (path, img.size)
+    offline = client.get("/offline")
+    assert offline.status_code == 200
+    assert "You're offline" in offline.get_data(as_text=True)
+    app_page = client.get("/app").get_data(as_text=True)
+    assert 'rel="manifest"' in app_page
+    assert 'serviceWorker.register("/sw.js")' in app_page
+    assert 'id="installAppBtn"' in app_page
+    assert 'id="installAppHint"' in app_page
+
+
 def test_settings_sections_and_controls_are_present(client):
     page = client.get("/app").get_data(as_text=True)
     for marker in ("settingsPane-profile", "settingsPane-workspace", "settingsPane-appearance",

@@ -2111,7 +2111,14 @@ HTML_TEMPLATE = r"""
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#07090e">
+    <meta name="application-name" content="Tasko">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Tasko">
+    <link rel="manifest" href="/manifest.webmanifest?v=1">
     <title>Tasko - Workspace Manager</title>
     <script>
         // Apply the saved motion preference before the first paint to avoid a flash.
@@ -2125,7 +2132,7 @@ HTML_TEMPLATE = r"""
         } catch (err) {}
     </script>
     <link rel="icon" type="image/png" href="/favicon.ico?v=3">
-    <link rel="apple-touch-icon" href="/favicon.ico?v=3">
+    <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png?v=3">
     
 
     <style>
@@ -3655,6 +3662,10 @@ HTML_TEMPLATE = r"""
                                     <div><b>Live clock</b><p>Show the current time in the sidebar.</p></div>
                                     <button type="button" id="clockToggle" class="motion-toggle" role="switch" aria-checked="true" onclick="toggleClockSetting()"><span class="motion-knob"></span></button>
                                 </div>
+                                <div class="settings-row" id="installAppRow">
+                                    <div><b>Install Tasko</b><p id="installAppHint">Install as a desktop or mobile app.</p></div>
+                                    <button type="button" id="installAppBtn" onclick="installTasko()" style="width:auto; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; padding:8px 14px;">Install app</button>
+                                </div>
                             </div>
                         </div>
 
@@ -4827,6 +4838,80 @@ HTML_TEMPLATE = r"""
             }
         };
 
+        let deferredInstallPrompt = null;
+        window.addEventListener("beforeinstallprompt", (event) => {
+            event.preventDefault();
+            deferredInstallPrompt = event;
+            updateInstallUI();
+        });
+        window.addEventListener("appinstalled", () => {
+            deferredInstallPrompt = null;
+            updateInstallUI();
+            showToast("Tasko installed. You can launch it from your apps.", "info");
+        });
+
+        function isStandaloneApp() {
+            return window.matchMedia("(display-mode: standalone)").matches ||
+                window.navigator.standalone === true;
+        }
+
+        function isIOSDevice() {
+            return /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+                (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        }
+
+        function updateInstallUI() {
+            const btn = document.getElementById("installAppBtn");
+            const hint = document.getElementById("installAppHint");
+            if (!btn || !hint) return;
+            if (isStandaloneApp()) {
+                btn.textContent = "Installed";
+                btn.disabled = true;
+                hint.textContent = "Tasko is running as an installed app.";
+            } else if (deferredInstallPrompt) {
+                btn.textContent = "Install app";
+                btn.disabled = false;
+                hint.textContent = "Install Tasko as a desktop or mobile app.";
+            } else if (isIOSDevice()) {
+                btn.textContent = "How to install";
+                btn.disabled = false;
+                hint.textContent = "In Safari: tap Share, then Add to Home Screen.";
+            } else {
+                btn.textContent = "How to install";
+                btn.disabled = false;
+                hint.textContent = "Use your browser's Install app option on this page.";
+            }
+        }
+
+        window.installTasko = async function() {
+            if (isStandaloneApp()) return;
+            if (deferredInstallPrompt) {
+                deferredInstallPrompt.prompt();
+                try {
+                    const choice = await deferredInstallPrompt.userChoice;
+                    if (choice && choice.outcome === "accepted") {
+                        showToast("Installing Tasko...", "info");
+                    }
+                } catch (err) {}
+                deferredInstallPrompt = null;
+                updateInstallUI();
+                return;
+            }
+            if (isIOSDevice()) {
+                window.alert("Install Tasko on iPhone/iPad:\n\n1. Open this page in Safari.\n2. Tap the Share button.\n3. Choose Add to Home Screen.\n4. Tap Add.");
+            } else {
+                window.alert("Install Tasko:\n\nOn Chrome or Edge, open the browser menu or the install icon in the address bar and choose Install app. On Safari for Mac, choose File > Add to Dock.");
+            }
+        };
+
+        if ("serviceWorker" in navigator) {
+            window.addEventListener("load", () => {
+                navigator.serviceWorker.register("/sw.js").catch((err) => {
+                    console.log("Service worker registration failed:", err);
+                });
+            });
+        }
+
         window.addEventListener("DOMContentLoaded", () => {
             initMotionEffects();
             applyMotionPreference();
@@ -4834,6 +4919,7 @@ HTML_TEMPLATE = r"""
             applyAmbientSetting();
             applyClockSetting();
             applyDesktopSetting();
+            updateInstallUI();
             let savedSettingsTab = "profile";
             try { savedSettingsTab = localStorage.getItem("tasko_settings_tab") || "profile"; } catch (err) {}
             openSettingsTab(savedSettingsTab);
@@ -8628,25 +8714,180 @@ def api_notifications_read_all():
     return jsonify({"success": True, "unread_count": 0})
 
 
-def build_favicon_png():
-    size = 256
-    # Transparent corners: the browser tab should render a rounded tile, not a square.
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+def _build_icon_png(size=256, full_bleed=False):
+    """Tasko tile icon. full_bleed=True is for maskable/apple icons with opaque corners."""
+    img = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle([8, 8, 248, 248], radius=64, fill=(11, 15, 23, 255),
-                           outline=(94, 106, 210, 255), width=8)
-    draw.line([(72, 136), (112, 176), (184, 88)], fill=(94, 106, 210, 255), width=22, joint="curve")
+    if full_bleed:
+        draw.rectangle([0, 0, 512, 512], fill=(11, 15, 23, 255))
+        draw.line([(146, 300), (224, 378), (372, 176)], fill=(94, 106, 210, 255),
+                  width=44, joint="curve")
+    else:
+        draw.rounded_rectangle([16, 16, 496, 496], radius=128, fill=(11, 15, 23, 255),
+                               outline=(94, 106, 210, 255), width=16)
+        draw.line([(146, 300), (224, 378), (372, 176)], fill=(94, 106, 210, 255),
+                  width=44, joint="curve")
+    if size != 512:
+        img = img.resize((size, size), Image.LANCZOS)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
 
 
+def build_favicon_png():
+    return _build_icon_png(256)
+
+
+_icon_cache = {}
+
+
+def _icon_response(key, size, full_bleed=False):
+    if key not in _icon_cache:
+        _icon_cache[key] = _build_icon_png(size, full_bleed)
+    return send_file(io.BytesIO(_icon_cache[key]), mimetype="image/png", max_age=86400)
+
+
 @app.route("/favicon.ico")
 def favicon():
-    # Drawn once, then served from memory and cached by the browser for a day.
     if _favicon_cache["bytes"] is None:
         _favicon_cache["bytes"] = build_favicon_png()
     return send_file(io.BytesIO(_favicon_cache["bytes"]), mimetype="image/png", max_age=86400)
+
+
+@app.route("/icon-<int:size>.png")
+def app_icon(size):
+    if size not in (180, 192, 512):
+        abort(404)
+    return _icon_response(f"icon-{size}", size)
+
+
+@app.route("/icon-maskable-512.png")
+def app_maskable_icon():
+    return _icon_response("maskable-512", 512, full_bleed=True)
+
+
+@app.route("/manifest.webmanifest")
+def web_manifest():
+    manifest = {
+        "id": "/app",
+        "name": "Tasko Workspace",
+        "short_name": "Tasko",
+        "description": "Assign tasks, collect AI-verified proof, run daily routines and keep your team accountable.",
+        "start_url": "/app?source=pwa",
+        "scope": "/",
+        "display": "standalone",
+        "display_override": ["standalone", "minimal-ui"],
+        "orientation": "any",
+        "background_color": "#07090e",
+        "theme_color": "#07090e",
+        "categories": ["business", "productivity"],
+        "icons": [
+            {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+            {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+            {"src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        ],
+        "screenshots": [
+            {"src": "/static/landing/dashboard.png", "sizes": "1440x900", "type": "image/png",
+             "form_factor": "wide", "label": "Tasko workspace dashboard"}
+        ],
+    }
+    response = app.response_class(json.dumps(manifest), mimetype="application/manifest+json")
+    response.headers["Cache-Control"] = "public, max-age=3600"
+    return response
+
+
+SERVICE_WORKER_JS = r"""
+const CACHE_NAME = "tasko-shell-v1";
+const CORE = ["/offline", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png",
+              "/manifest.webmanifest", "/favicon.ico?v=3"];
+
+self.addEventListener("install", (event) => {
+    event.waitUntil(
+        caches.open(CACHE_NAME)
+            .then((cache) => cache.addAll(CORE))
+            .then(() => self.skipWaiting())
+    );
+});
+
+self.addEventListener("activate", (event) => {
+    event.waitUntil(
+        caches.keys()
+            .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+            .then(() => self.clients.claim())
+    );
+});
+
+async function putInCache(request, response) {
+    if (!response || !response.ok) return response;
+    const copy = response.clone();
+    caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+    return response;
+}
+
+self.addEventListener("fetch", (event) => {
+    const request = event.request;
+    if (request.method !== "GET") return;
+    const url = new URL(request.url);
+    if (url.origin !== self.location.origin) return;
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/admin") ||
+        url.pathname === "/healthz" || url.pathname === "/livez" || url.pathname === "/sw.js") {
+        return;
+    }
+
+    if (request.mode === "navigate") {
+        event.respondWith(
+            fetch(request)
+                .then((response) => putInCache(request, response))
+                .catch(async () => (await caches.match(request)) ||
+                    (await caches.match("/app")) || (await caches.match("/offline")))
+        );
+        return;
+    }
+
+    if (url.pathname.startsWith("/static/") || url.pathname.startsWith("/icon-") ||
+        url.pathname === "/favicon.ico" || url.pathname === "/manifest.webmanifest" ||
+        url.pathname === "/offline") {
+        event.respondWith(
+            caches.match(request).then((cached) => {
+                const network = fetch(request)
+                    .then((response) => putInCache(request, response))
+                    .catch(() => cached || caches.match("/offline"));
+                return cached || network;
+            })
+        );
+    }
+});
+"""
+
+
+@app.route("/sw.js")
+def service_worker():
+    response = app.response_class(SERVICE_WORKER_JS, mimetype="application/javascript")
+    response.headers["Service-Worker-Allowed"] = "/"
+    response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return response
+
+
+OFFLINE_HTML = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#07090e"><title>Tasko - Offline</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#07090e;color:#ededef;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;text-align:center;padding:24px}
+.card{max-width:420px;background:#0f1523;border:1px solid #1a2234;border-radius:18px;padding:32px}
+.icon{width:56px;height:56px;border-radius:16px;background:#5e6ad2;display:flex;align-items:center;
+justify-content:center;margin:0 auto 18px;font-size:30px;font-weight:700}
+h1{font-size:1.4rem;margin:0 0 10px}p{color:#8a95a5;line-height:1.6;margin:0 0 20px}
+button{background:#5e6ad2;color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:.9rem;cursor:pointer}
+</style></head><body><div class="card"><div class="icon">T</div>
+<h1>You're offline</h1><p>Tasko needs a connection to load fresh tasks, proof checks and messages. Your installed app is still here.</p>
+<button onclick="location.replace('/app?source=pwa')">Try again</button></div></body></html>"""
+
+
+@app.route("/offline")
+def offline_page():
+    return app.response_class(OFFLINE_HTML, mimetype="text/html")
 
 
 # ---------------------------------------------------------------------------

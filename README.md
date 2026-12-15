@@ -26,6 +26,18 @@ mandatory e-mail verification (6-digit code via Brevo) and optional Twilio phone
   in Settings; new employees are refused with a "workspace is full" message when it is reached
 - Teams with a manager; anyone who can assign tasks can send one task to a whole team
   or to a single employee
+- Installable PWA: Windows/macOS (Chrome/Edge), Android (Chrome), iOS (Safari Add to Home Screen); includes a service worker, offline page and Settings → Install app
+
+## Install as an app
+
+Tasko is a Progressive Web App. No store download is required.
+
+- **Windows / macOS:** open the site in Chrome or Edge and choose Install app from the address bar or browser menu. On macOS Safari, use File → Add to Dock.
+- **Android:** open in Chrome → menu → Install app / Add to Home screen.
+- **iOS / iPadOS:** open in Safari → Share → Add to Home Screen.
+- Inside the app, **Settings → Appearance → Install Tasko** shows the install button or the right instructions for the current browser.
+
+The service worker caches only the app shell, icons and offline page. It never caches `/api/*` or admin responses, and menus/admin pages stay device-locked.
 
 ## Product documentation
 
