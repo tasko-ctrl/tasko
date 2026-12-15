@@ -2381,7 +2381,7 @@ HTML_TEMPLATE = r"""
         }
         .sidebar-menu .nav-item { animation: none; flex: 0 0 auto; min-height: 38px; font-size: 0.84em; padding: 9px 12px; }
         .sidebar-footer { flex-shrink: 0; }
-        .sidebar-user { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; min-width: 0; }
+        .sidebar-user { display: flex; align-items: center; gap: 10px; margin-bottom: 0; min-width: 0; }
         .sidebar-user-text { min-width: 0; line-height: 1.35; }
         .sidebar-user-text > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .avatar { border-radius: 50%; background: linear-gradient(135deg, #5e6ad2, #8b5cf6); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; overflow: hidden; flex-shrink: 0; }
@@ -2658,7 +2658,6 @@ HTML_TEMPLATE = r"""
             .sidebar-footer { align-items: center; flex-wrap: nowrap !important; }
             .sidebar-user { min-width: 0; flex: 1; }
             .sidebar-user #sidebarUserStance { margin-bottom: 0; }
-            .sidebar-footer .sidebar-logout { width: auto !important; margin: 0; padding: 7px 12px; }
             .main-content { padding: 20px; overflow: visible; }
             .card { padding: 20px; }
             .kanban-grid { grid-template-columns: 1fr; }
@@ -3262,7 +3261,6 @@ HTML_TEMPLATE = r"""
                         <div style="font-size:0.72em; color:var(--accent);" id="sidebarUserStance">Stance</div>
                     </div>
                 </div>
-                <button type="button" class="sidebar-logout" onclick="window.logout()" style="background:rgba(220,38,38,0.12); color:#f87171; border:1px solid rgba(220,38,38,0.25); padding:7px 10px; font-size:0.78em; box-shadow:none;">Logout</button>
             </div>
         </div>
 
@@ -3592,6 +3590,10 @@ HTML_TEMPLATE = r"""
                                     <button type="button" onclick="removeProfilePicture()" style="width:auto; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none; padding:8px 14px;">Remove picture</button>
                                 </div>
                                 <p class="settings-help">JPG, PNG or WebP, under 3 MB. Shown on your sidebar and profile.</p>
+                                <div class="settings-row" style="margin-top:18px; border-top:1px solid var(--border-color); border-bottom:none; padding-bottom:0;">
+                                    <div><b>Session</b><p>Sign out of Tasko on this device.</p></div>
+                                    <button type="button" onclick="window.logout()" style="width:auto; background:rgba(220,38,38,0.12); color:#f87171; border:1px solid rgba(220,38,38,0.3); box-shadow:none; padding:8px 14px;">Logout</button>
+                                </div>
                             </div>
 
                             <div id="phoneCard" class="card hidden">
