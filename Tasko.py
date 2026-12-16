@@ -3184,6 +3184,41 @@ HTML_TEMPLATE = r"""
         }
         .motion-toggle.on { background: var(--accent); border-color: var(--accent); }
         .motion-toggle.on .motion-knob { transform: translateX(22px); background: #fff; }
+        /* --- Transition polish --- */
+        .sidebar-user { border-radius: 10px; padding: 6px; margin: -6px; transition: background 0.2s ease, transform 0.22s var(--ease-out-expo); }
+        .sidebar-user:hover { background: rgba(255,255,255,0.035); transform: translateX(2px); }
+        .settings-tab { transition: background 0.2s ease, color 0.2s ease, transform 0.2s var(--ease-out-expo), box-shadow 0.2s ease; }
+        .settings-tab:hover { transform: translateX(2px); }
+        .settings-tab.active { box-shadow: inset 2px 0 0 var(--accent); }
+        .settings-pane.active { animation: settingsPaneIn 0.38s var(--ease-out-expo) backwards; }
+        @keyframes settingsPaneIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+        .chat-channel-btn { transition: background 0.18s ease, color 0.18s ease, transform 0.18s var(--ease-out-expo); }
+        .chat-channel-btn:hover { transform: translateX(2px); }
+        .chat-message { transition: background 0.2s ease, border-color 0.2s ease, transform 0.2s var(--ease-out-expo); }
+        .chat-message:hover { transform: translateX(2px); }
+        .chat-attachment { transition: transform 0.2s var(--ease-out-expo), border-color 0.2s ease, background 0.2s ease; }
+        .chat-attachment:hover { transform: translateY(-1px); border-color: var(--accent); background: var(--card-bg); }
+        .mention-menu { animation: popIn 0.18s var(--ease-out-expo); }
+        .comment-item { animation: commentIn 0.24s var(--ease-out-expo) backwards; transition: border-color 0.2s ease, transform 0.2s var(--ease-out-expo); }
+        .comment-item:hover { border-color: rgba(94,106,210,0.4); transform: translateX(2px); }
+        @keyframes commentIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+        .hr-card { transition: border-color 0.25s ease, transform 0.25s var(--ease-out-expo), box-shadow 0.25s ease; }
+        .hr-card:hover { border-color: rgba(94,106,210,0.35); transform: translateY(-2px); box-shadow: 0 10px 28px -12px rgba(0,0,0,0.45); }
+        .hr-pill { transition: transform 0.2s var(--ease-spring), background 0.2s ease, color 0.2s ease; }
+        .delete-option { transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s var(--ease-out-expo); }
+        .delete-option:hover { border-color: rgba(248,113,113,0.4); transform: translateY(-1px); }
+        .intro-modal:not(.hidden) { animation: backdropIn 0.24s ease both; }
+        @keyframes backdropIn { from { opacity: 0; } to { opacity: 1; } }
+        .chat-files { transition: border-color 0.25s ease, background 0.25s ease; }
+        .chat-files:hover { border-color: rgba(94,106,210,0.3); }
+        .theme-anim *, .theme-anim *::before, .theme-anim *::after {
+            transition: background-color 0.32s ease, border-color 0.32s ease, color 0.26s ease, box-shadow 0.32s ease !important;
+        }
+        ::view-transition-old(root) { animation: taskoViewOut 0.2s ease both; }
+        ::view-transition-new(root) { animation: taskoViewIn 0.32s var(--ease-out-expo) both; }
+        @keyframes taskoViewOut { from { opacity: 1; } to { opacity: 0.72; transform: translateY(3px) scale(0.997); } }
+        @keyframes taskoViewIn { from { opacity: 0; transform: translateY(8px) scale(0.996); } to { opacity: 1; transform: none; } }
+
         html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after {
             animation-duration: 0.001ms !important;
             animation-iteration-count: 1 !important;
@@ -5666,28 +5701,45 @@ HTML_TEMPLATE = r"""
             }, intervalMs);
         }
 
+        let themeAnimTimer = null;
         window.toggleTheme = function() {
+            const root = document.documentElement;
+            if (!motionIsReduced()) {
+                root.classList.add("theme-anim");
+                clearTimeout(themeAnimTimer);
+                themeAnimTimer = setTimeout(() => root.classList.remove("theme-anim"), 380);
+            }
             document.body.classList.toggle("light-theme");
             currentTheme = document.body.classList.contains("light-theme") ? "light" : "dark";
             localStorage.setItem("tasko_theme", currentTheme);
         };
 
-        window.switchSection = function(sectionId, btnElement) {
-            document.querySelectorAll(".section-view").forEach(el => el.classList.add("hidden"));
-            const target = document.getElementById(sectionId);
-            target.classList.remove("hidden");
-            // Replay the entrance animation every time a section is shown.
-            target.style.animation = "none";
-            void target.offsetWidth;
-            target.style.animation = "";
-            const scroller = document.querySelector(".main-content");
-            if (scroller) {
-                scroller.scrollTo({ top: 0, behavior: motionIsReduced() ? "auto" : "smooth" });
+        function runSectionTransition(apply) {
+            if (!document.startViewTransition || motionIsReduced()) {
+                apply();
+                return;
             }
-            document.querySelectorAll(".nav-item").forEach(el => el.classList.remove("active"));
-            if (btnElement) btnElement.classList.add("active");
-            if (sectionId === "chatSection") loadChatChannels();
-            if (sectionId === "hrSection") loadHr();
+            document.startViewTransition(apply);
+        }
+
+        window.switchSection = function(sectionId, btnElement) {
+            runSectionTransition(() => {
+                document.querySelectorAll(".section-view").forEach(el => el.classList.add("hidden"));
+                const target = document.getElementById(sectionId);
+                target.classList.remove("hidden");
+                // Replay the entrance animation every time a section is shown.
+                target.style.animation = "none";
+                void target.offsetWidth;
+                target.style.animation = "";
+                const scroller = document.querySelector(".main-content");
+                if (scroller) {
+                    scroller.scrollTo({ top: 0, behavior: motionIsReduced() ? "auto" : "smooth" });
+                }
+                document.querySelectorAll(".nav-item").forEach(el => el.classList.remove("active"));
+                if (btnElement) btnElement.classList.add("active");
+                if (sectionId === "chatSection") loadChatChannels();
+                if (sectionId === "hrSection") loadHr();
+            });
         };
 
         window.toggleAuth = function(formType) {
