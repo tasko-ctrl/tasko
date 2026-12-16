@@ -557,6 +557,22 @@ def test_proof_routes_are_workspace_scoped_and_kicked_tokens_die(client):
     assert "/api/" not in demo
 
 
+def test_existing_proof_files_are_backfilled_into_the_fingerprint_table(client, monkeypatch):
+    monkeypatch.setattr(Tasko, "client", _fake_gemini())
+    employee, task_id, image = _employee_task(client, "Backfill")
+    response = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]),
+                           json={"task_id": task_id, "image": image})
+    assert response.status_code == 200, response.get_json()
+    company_id = str(employee["user"]["company_id"])
+    with Tasko.get_db() as conn:
+        conn.execute("DELETE FROM proof_fingerprints WHERE company_id = ?", (company_id,))
+    Tasko.backfill_proof_fingerprints()
+    with Tasko.get_db() as conn:
+        row = conn.execute("SELECT sha256, phash FROM proof_fingerprints WHERE task_id = ?",
+                           (task_id,)).fetchone()
+    assert row and len(row["sha256"]) == 64 and row["phash"]
+
+
 def test_http_only_cookie_session_and_logout(client):
     ceo = signup(client, "Cookie", "cookie@flow.test", company_name="Cookie Co")
     login = client.post("/api/login", json={

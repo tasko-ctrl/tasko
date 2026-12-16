@@ -833,6 +833,9 @@ init_db()
 # ---------------------------------------------------------------------------
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 BACKUP_UPLOAD_URL = (os.environ.get("BACKUP_UPLOAD_URL") or "").strip()
+if BACKUP_UPLOAD_URL and not BACKUP_UPLOAD_URL.lower().startswith(("http://", "https://")):
+    app.logger.warning("BACKUP_UPLOAD_URL must use http:// or https://; offsite backup upload disabled")
+    BACKUP_UPLOAD_URL = ""
 BACKUP_UPLOAD_TOKEN = (os.environ.get("BACKUP_UPLOAD_TOKEN") or "").strip()
 BACKUP_UPLOAD_METHOD = (os.environ.get("BACKUP_UPLOAD_METHOD") or "PUT").strip().upper()
 _backup_lock = threading.Lock()
@@ -998,6 +1001,28 @@ def phash_distance(a, b):
         return bin(int(str(a), 16) ^ int(str(b), 16)).count("1")
     except (TypeError, ValueError):
         return 65
+
+
+def backfill_proof_fingerprints():
+    """Fingerprint proof photos that predate the replay protection table."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT t.id, t.company_id, t.proof_path FROM tasks t "
+            "WHERE t.proof_path != '' AND NOT EXISTS "
+            "(SELECT 1 FROM proof_fingerprints p WHERE p.task_id = t.id)"
+        ).fetchall()
+        for row in rows:
+            path = os.path.join(PROOFS_DIR, os.path.basename(row["proof_path"]))
+            try:
+                with open(path, "rb") as f:
+                    sha, phash = proof_fingerprints(f.read())
+            except OSError:
+                continue
+            conn.execute(
+                "INSERT OR IGNORE INTO proof_fingerprints "
+                "(company_id, task_id, user_email, sha256, phash, created_at) VALUES (?, ?, '', ?, ?, ?)",
+                (str(row["company_id"]), row["id"], sha, phash, int(time.time()))
+            )
 
 
 def ai_daily_limit(conn, company_id, flow_active):
@@ -2054,7 +2079,7 @@ def add_security_headers(response):
     # /api/data is user-scoped and private, but it is safe to revalidate with ETag.
     if request.path == "/api/data":
         response.headers["Cache-Control"] = "private, no-cache"
-        response.headers["Vary"] = "Authorization"
+        response.headers["Vary"] = "Authorization, Cookie"
     return response
 
 
@@ -9181,10 +9206,10 @@ def signup():
                     return jsonify({"error": "Invalid Workspace ID. Company does not exist."}), 404
                 company_name = ceo_row["company_name"]
                 company_size = 0
+                conn.execute("BEGIN IMMEDIATE")
                 full = workspace_capacity_error(conn, company_id)
                 if full:
                     return jsonify(full[2] | {"error": full[0]}), full[1]
-
             limit_error = _email_limit_error(conn, email)
             if limit_error:
                 return jsonify({"error": limit_error[0]}), limit_error[1]
@@ -10418,6 +10443,7 @@ def approve_user():
         ).fetchone()
         if not target:
             return jsonify({"error": "Pending user not found in your workspace."}), 404
+        conn.execute("BEGIN IMMEDIATE")
         seat_limit = workspace_seat_limit(conn, str(admin["company_id"]))
         approved_count = conn.execute(
             "SELECT COUNT(*) AS c FROM users WHERE company_id = ? AND status = 'Approved'",
@@ -11537,3 +11563,6 @@ if __name__ == "__main__":
     # Only used when you run `python Tasko.py` on your own computer. On Railway, gunicorn runs the app.
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
+else:
+    # Runs once per worker at import; cheap no-op after the first pass.
+    backfill_proof_fingerprints()
