@@ -11,6 +11,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 from urllib.parse import urlencode
 
 from PIL import Image
@@ -460,6 +461,30 @@ def test_ceo_can_delete_only_their_account_and_keep_workspace(client):
 def test_account_delete_requires_authentication(client):
     assert Tasko.app.test_client().post("/api/account/delete", json={
         "mode": "account", "confirm": "DELETE", "password": "x"}).status_code == 401
+
+
+def test_admin_can_grant_flow_for_thirty_days_by_workspace_id(client):
+    ceo = signup(client, "Grantee", "grantee@flow.test", company_name="Grant Flow Co")
+    workspace_id = str(ceo["user"]["company_id"])
+    assert client.get("/admin/flow").status_code == 404
+    unlock_admin(client)
+    page = client.get("/admin/flow")
+    assert page.status_code == 200
+    assert "Enable Flow for 30 days" in page.get_data(as_text=True)
+    granted = client.post("/admin/flow", data={"workspace_id": workspace_id})
+    assert granted.status_code == 200, granted.data
+    body = granted.get_data(as_text=True)
+    assert "Flow enabled for Grant Flow Co" in body
+    flow = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
+    assert flow["active"] is True
+    assert abs(int(flow["plan_expires_at"] or 0) - (int(time.time()) + 30 * 86400)) < 120
+    assert client.post("/admin/flow", data={"workspace_id": "does-not-exist"}).status_code == 200
+    with Tasko.get_db() as conn:
+        action = conn.execute(
+            "SELECT action FROM history WHERE company_id = ? ORDER BY id DESC LIMIT 1",
+            (workspace_id,)
+        ).fetchone()["action"]
+    assert "Admin granted 30 days of Flow" in action
 
 
 def test_http_only_cookie_session_and_logout(client):

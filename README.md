@@ -134,8 +134,9 @@ Paste `<ADMIN_DEVICE_SECRET>` into the form and submit. The secret is accepted o
 
 This sets a signed, HttpOnly, SameSite=Strict cookie for 365 days (Secure on HTTPS).
 `/admin/analytics` shows online/total users, CEO vs Employee percentages, paid PayU
-transactions, active Flow workspaces and INR revenue; `/admin/commands` sends a
-notification to everyone or to CEOs/employees only and can recall it. `/admin/lock`
+transactions, active Flow workspaces and INR revenue; `/admin/flow` grants or extends
+Flow for one workspace by Workspace ID for 30 days (manual admin grant, no PayU payment);
+`/admin/commands` sends a notification to everyone or to CEOs/employees only and can recall it. `/admin/lock`
 revokes the cookie on that PC. Every `/admin/*` URL returns 404 without the cookie.
 
 The same broadcasts appear in the app's notification bell for every signed-in user,
@@ -234,6 +235,7 @@ backup routine rather than copying a live `.db` by hand.
 | GET form/POST | `/admin/unlock`, `/admin/lock` | authorize/revoke this admin PC |
 | GET | `/admin/analytics`, `/admin/api/analytics` | PC-locked metrics (404 without the device cookie) |
 | GET/POST | `/admin/commands`, `/admin/commands/send`, `/admin/commands/recall` | PC-locked broadcasts |
+| GET/POST | `/admin/flow` | PC-locked manual Flow grant by Workspace ID (30 days) |
 | GET/POST | `/api/phone/*` | Twilio Verify flow (admin endpoints require approval) |
 
 ## Tests

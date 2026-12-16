@@ -8245,6 +8245,7 @@ def render_admin_page(title, content, script=""):
             </div>
             <div class="nav-links">
                 <a href="/admin/analytics" class="{'active' if title.startswith('Analytics') else ''}">Analytics</a>
+                <a href="/admin/flow" class="{'active' if title.startswith('Grant Flow') else ''}">Grant Flow</a>
                 <a href="/admin/commands" class="{'active' if title.startswith('Universal') else ''}">Universal Commands</a>
                 <a href="/admin/backup">Download backup</a>
                 <a href="/app">Open app</a>
@@ -8519,6 +8520,90 @@ def admin_backup():
     if not path or not os.path.exists(path):
         abort(404)
     return send_file(path, as_attachment=True, download_name=os.path.basename(path))
+
+
+@app.route("/admin/flow", methods=["GET", "POST"])
+@require_admin_device
+def admin_flow():
+    """Grant or extend Flow for one workspace by Workspace ID (30 days)."""
+    message = ""
+    message_class = "ok"
+    workspace_id = ""
+    workspace_name = ""
+    granted = None
+    if request.method == "POST":
+        workspace_id = clean_text(request.form.get("workspace_id"), 120)
+        if not workspace_id:
+            message = "Enter a Workspace ID."
+            message_class = "err"
+        else:
+            with get_db() as conn:
+                row = conn.execute(
+                    "SELECT company_name, COUNT(*) AS c FROM users WHERE company_id = ? "
+                    "GROUP BY company_name LIMIT 1", (workspace_id,)
+                ).fetchone()
+                if not row:
+                    message = f"No workspace exists with ID “{workspace_id}”."
+                    message_class = "err"
+                else:
+                    workspace_name = row["company_name"] or ""
+                    seat_limit = workspace_seat_limit(conn, workspace_id)
+                    used = max(1, workspace_seat_usage(conn, workspace_id))
+                    billing_mode = "company" if seat_limit > 50 else "individual"
+                    tier = "51-100" if seat_limit > 50 else "1-50"
+                    expires_at = activate_flow_plan(
+                        conn, workspace_id, billing_mode, tier, used,
+                        "admin", "manual admin grant", seat_limit=seat_limit
+                    )
+                    log_history(
+                        conn, workspace_id,
+                        f"Admin granted 30 days of Flow until {format_admin_time(expires_at)}"
+                    )
+                    granted = {
+                        "company_id": workspace_id,
+                        "company_name": workspace_name,
+                        "expires_at": expires_at,
+                        "seats": used,
+                        "seat_limit": seat_limit,
+                        "billing_mode": billing_mode,
+                    }
+
+    granted_html = ""
+    if granted:
+        granted_html = f"""
+        <div class="notice ok">
+          <b>Flow enabled for {html_lib.escape(granted["company_name"])}</b>
+          (Workspace ID: <code>{html_lib.escape(granted["company_id"])}</code>).<br>
+          Active for 30 days — expires <b>{html_lib.escape(format_admin_time(granted["expires_at"]))}</b>.<br>
+          Plan: {html_lib.escape(granted["billing_mode"])} · {granted["seats"]} seats used of {granted["seat_limit"]} people.
+        </div>"""
+    elif message:
+        granted_html = f'<div class="notice {message_class}">{html_lib.escape(message)}</div>'
+
+    content = f"""
+    <h1>Grant Flow</h1>
+    <p class="sub">Enable Flow for one month for any workspace using its Workspace ID.
+       This is a manual admin grant — no PayU payment is created. If Flow is already active,
+       the 30 days are added to the existing expiry.</p>
+    {granted_html}
+    <div class="panel">
+        <h2>Enable Flow for 30 days</h2>
+        <form class="stack" method="post" action="/admin/flow">
+            <label class="field">Workspace ID
+                <input type="text" name="workspace_id" value="{html_lib.escape(workspace_id)}"
+                       maxlength="120" required placeholder="e.g. 8f3c2a1b4d">
+            </label>
+            <div><button type="submit">Enable Flow for 30 days</button></div>
+        </form>
+    </div>
+    <div class="panel">
+        <h2>What this does</h2>
+        <p class="sub" style="margin:0;">Sets the workspace to the Flow plan with a 30-day expiry,
+           unlocks daily routines, granular permissions and team chat, preserves the people limit,
+           and records the grant in the workspace activity log.</p>
+    </div>
+    """
+    return render_admin_page("Grant Flow", content)
 
 
 @app.route("/admin/commands")
