@@ -192,7 +192,9 @@ def test_landing_and_app_pages(client):
     assert client.get("/api/does-not-exist").status_code == 404
     landing = client.get("/").get_data(as_text=True)
     for marker in ("id=\"tour\"", "/static/landing/dashboard.png", "id=\"ai-proof\"",
-                   "id=\"pricing\"", "id=\"stories\"", "/demo", "Free vs Flow"):
+                   "id=\"pricing\"", "id=\"stories\"", "/demo", "Free vs Flow",
+                   "Everything in Free, plus:", "50/day up to 50 people",
+                   "For the technically curious"):
         assert marker in landing, marker
     app_page = client.get("/app").get_data(as_text=True)
     assert 'name="viewport"' in app_page

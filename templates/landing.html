@@ -734,7 +734,7 @@
                 <div class="card reveal">
                     <div class="feature-icon" style="font-size: 1.4rem;">🔒</div>
                     <h3>Granular Security</h3>
-                    <p>Executive permission controls, JWT sessions, per-workspace data isolation, and employee role/stance management built into the core.</p>
+                    <p>Executive permission controls, secure session handling, per-workspace data isolation, and employee role/stance management built into the core.</p>
                 </div>
             </div>
         </section>
@@ -796,15 +796,13 @@
                     <div class="plan-price">₹0 <small>forever</small></div>
                     <ul>
                         <li>Unlimited tasks, priorities and deadlines</li>
-                        <li>AI proof verification (100 checks / workspace / day)</li>
+                        <li>AI proof checks — 50/day up to 50 people, 75/day above that</li>
                         <li>Employee approvals and roles</li>
                         <li>Activity logs and audit trail</li>
                         <li>Teams and team assignment</li>
                         <li>List and Kanban views</li>
-                        <li class="no">Daily routines with automatic resets</li>
-                        <li class="no">Granular employee permissions</li>
-                        <li class="no">Team chat</li>
                     </ul>
+                    <p class="plan-note">Daily routines, granular permissions and team chat are Flow-only.</p>
                     <p class="plan-note"><a href="/app" class="btn-primary" style="margin-top:6px;">Start free →</a></p>
                 </div>
                 <div class="plan-card flow reveal">
@@ -812,11 +810,11 @@
                     <h3>For teams that run on accountability</h3>
                     <div class="plan-price">₹149 <small>/ person / month · up to 50 people</small></div>
                     <ul>
-                        <li>Everything in Free</li>
+                        <li><b>Everything in Free, plus:</b></li>
                         <li>Daily routines that reset every morning</li>
                         <li>Granular employee permissions and stances</li>
                         <li>Team chat for the whole workspace</li>
-                        <li>Higher AI allowance (500 checks / workspace / day)</li>
+                        <li>Unlimited workspace AI proof checks (app-wide daily cap applies)</li>
                         <li>51–100 people: flat ₹7,999 / company / month</li>
                         <li>More than 100 people: contact us for a custom plan</li>
                     </ul>
@@ -875,7 +873,15 @@
                     <div class="creator-subcard">
                         <h3>What Tasko Is & Why It's Useful</h3>
                         <p>
-                            Tasko is an all-in-one workspace manager powered by Flask, SQLite, JWT security, and Gemini AI. CEOs and managers can assign prioritized tasks with deadlines, run daily checklists that auto-reset every 24 hours, switch between List and Kanban views, manage custom team stances and permissions, chat live, and let Gemini AI automatically audit uploaded proof images with an instant pass/fail verdict and explanation.
+                            Tasko gives busy teams one place to assign work, see who owns it and verify it was actually done.
+                            Managers set priorities and deadlines, employees submit photo proof, and Gemini AI checks each
+                            photo against the task brief with a clear verdict and reason. Teams can run daily routines,
+                            control permissions and chat in one workspace — with a complete activity trail. It is fast to
+                            set up, reliable day to day, and keeps each company's data isolated.
+                        </p>
+                        <p style="margin-top:10px; font-size:0.8em; color:var(--subtext);">
+                            For the technically curious: Flask, SQLite, JWT sessions and Gemini AI, deployed over HTTPS with
+                            per-workspace data isolation.
                         </p>
                     </div>
 
