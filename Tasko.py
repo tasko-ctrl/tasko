@@ -905,6 +905,20 @@ def init_db():
             "UPDATE workspace_plans SET billing_mode = 'individual' "
             "WHERE billing_mode = 'company' AND seat_limit BETWEEN 1 AND 50"
         )
+        # Normalize legacy leave dates so overlap checks compare canonical ISO.
+        for leave_row in conn.execute(
+            "SELECT id, start_date, end_date FROM leave_requests"
+        ).fetchall():
+            try:
+                normalized_start = datetime.date.fromisoformat(leave_row["start_date"]).isoformat()
+                normalized_end = datetime.date.fromisoformat(leave_row["end_date"]).isoformat()
+            except (TypeError, ValueError):
+                continue
+            if normalized_start != leave_row["start_date"] or normalized_end != leave_row["end_date"]:
+                conn.execute(
+                    "UPDATE leave_requests SET start_date = ?, end_date = ? WHERE id = ?",
+                    (normalized_start, normalized_end, leave_row["id"])
+                )
         conn.execute("DELETE FROM sms_log WHERE ts < ?", (int(time.time()) - 7 * 86400,))
         conn.execute("DELETE FROM email_log WHERE ts < ?", (int(time.time()) - 2 * 86400,))
         conn.execute("DELETE FROM ai_log WHERE ts < ?", (int(time.time()) - 2 * 86400,))
@@ -1214,10 +1228,25 @@ def workspace_seat_usage(conn, company_id):
     return int(row["c"] or 0)
 
 
+def _effective_flow_seat_limit(plan):
+    """The capacity a workspace is actually entitled to, including paid Flow caps."""
+    limit = max(1, int(plan.get("seat_limit") or 0) or DEFAULT_SEAT_LIMIT)
+    if plan.get("plan_tier") == "flow":
+        expires = int(plan.get("plan_expires_at") or 0)
+        if expires > int(time.time()):
+            if plan.get("billing_mode") == "individual":
+                paid = int(plan.get("seats") or 0)
+                if paid > 0:
+                    limit = min(limit, paid)
+            elif plan.get("billing_mode") == "company":
+                limit = min(limit, FLOW_SELF_SERVE_MAX_SEATS)
+    return limit
+
+
 def workspace_seat_limit(conn, company_id):
     """The people limit the CEO chose for this workspace. At least 1."""
     plan = ensure_workspace_plan(conn, company_id)
-    return max(1, int(plan.get("seat_limit") or 0) or DEFAULT_SEAT_LIMIT)
+    return _effective_flow_seat_limit(plan)
 
 
 def normalize_tier_label(tier):
@@ -1441,7 +1470,7 @@ def flow_plan_status(conn, company_id):
         expires_display = datetime.datetime.fromtimestamp(int(expires_at), APP_TZ).strftime("%d %b %Y")
         if active:
             days_left = max(0, (int(expires_at) - now_ts + 86399) // 86400)
-    seat_limit = max(1, int(plan.get("seat_limit") or 0) or DEFAULT_SEAT_LIMIT)
+    seat_limit = _effective_flow_seat_limit(plan)
     seats_used = workspace_seat_usage(conn, company_id)
     stored_headcount_tier = normalize_tier_label(plan.get("headcount_tier") or "")
     return {
@@ -1526,9 +1555,9 @@ def flow_checkout_amount(conn, company_id, billing_mode, headcount_tier, request
         seats = max(1, used, requested or 0)
         if seats > 50:
             raise ValueError("The per-user plan covers up to 50 people.")
-        # The CEO controls the people limit separately; a Flow purchase must never
-        # shrink the workspace capacity they configured in Settings.
-        plan_limit = max(seats, current_limit)
+        # Paying per person buys exactly that many seats; a larger legacy people
+        # limit cannot be carried across for free.
+        plan_limit = seats
         return seats * FLOW_PER_SEAT_PRICE * 100, seats, plan_limit
 
     if billing_mode == "company":
@@ -1536,10 +1565,13 @@ def flow_checkout_amount(conn, company_id, billing_mode, headcount_tier, request
             raise ValueError(
                 "The whole-company plan is available for workspaces with 51-100 people."
             )
-        # A company plan always covers the 51-100 band. Keep the CEO's people
-        # limit untouched even when it is larger than 100; only Flow checkout is
-        # restricted for >100 people.
-        company_limit = max(used, min(max(target, 51), FLOW_SELF_SERVE_MAX_SEATS), current_limit)
+        # A company plan always covers the 51-100 band and can never preserve a
+        # legacy limit above 100.
+        company_limit = min(
+            FLOW_SELF_SERVE_MAX_SEATS,
+            max(used, min(max(target, 51), FLOW_SELF_SERVE_MAX_SEATS),
+                min(current_limit, FLOW_SELF_SERVE_MAX_SEATS))
+        )
         return FLOW_COMPANY_PRICES["51-100"] * 100, count_billable_seats(conn, company_id), company_limit
 
     raise ValueError("Please choose how you want to pay for Flow.")
@@ -1562,8 +1594,15 @@ def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, pr
         expires_at = current_expiry + FLOW_PLAN_DAYS * 86400
     else:
         expires_at = now_ts + FLOW_PLAN_DAYS * 86400
-    final_limit = max(1, int(seat_limit if seat_limit is not None else plan.get("seat_limit") or 0)
-                      or DEFAULT_SEAT_LIMIT)
+    if billing_mode == "individual":
+        # The purchased seat count is the hard Flow limit.
+        final_limit = max(1, int(seats))
+    elif billing_mode == "company":
+        requested_limit = int(seat_limit if seat_limit is not None else plan.get("seat_limit") or 0)
+        final_limit = min(FLOW_SELF_SERVE_MAX_SEATS, max(1, requested_limit))
+    else:
+        final_limit = max(1, int(seat_limit if seat_limit is not None else plan.get("seat_limit") or 0)
+                          or DEFAULT_SEAT_LIMIT)
     conn.execute(
         "UPDATE workspace_plans SET plan_tier = 'flow', billing_mode = ?, headcount_tier = ?, "
         "seats = ?, seat_limit = ?, plan_expires_at = ?, updated_at = ? WHERE company_id = ?",
@@ -3214,10 +3253,16 @@ HTML_TEMPLATE = r"""
         .theme-anim *, .theme-anim *::before, .theme-anim *::after {
             transition: background-color 0.32s ease, border-color 0.32s ease, color 0.26s ease, box-shadow 0.32s ease !important;
         }
-        ::view-transition-old(root) { animation: taskoViewOut 0.2s ease both; }
-        ::view-transition-new(root) { animation: taskoViewIn 0.32s var(--ease-out-expo) both; }
-        @keyframes taskoViewOut { from { opacity: 1; } to { opacity: 0.72; transform: translateY(3px) scale(0.997); } }
-        @keyframes taskoViewIn { from { opacity: 0; transform: translateY(8px) scale(0.996); } to { opacity: 1; transform: none; } }
+        /* Calm section switching: a short opacity fade only — no snapshots, slides or transforms. */
+        .section-view { animation: none !important; }
+        .section-view:not(.hidden) { animation: calmSectionFade 0.16s ease-out !important; }
+        @keyframes calmSectionFade { from { opacity: 0.74; } to { opacity: 1; } }
+        .section-view > .card,
+        .section-view .task-card,
+        .section-view .kanban-card,
+        .section-view .kanban-col,
+        .section-view .flow-tier,
+        .section-view .notif-item { animation: none !important; }
 
         html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after {
             animation-duration: 0.001ms !important;
@@ -5714,32 +5759,16 @@ HTML_TEMPLATE = r"""
             localStorage.setItem("tasko_theme", currentTheme);
         };
 
-        function runSectionTransition(apply) {
-            if (!document.startViewTransition || motionIsReduced()) {
-                apply();
-                return;
-            }
-            document.startViewTransition(apply);
-        }
-
         window.switchSection = function(sectionId, btnElement) {
-            runSectionTransition(() => {
-                document.querySelectorAll(".section-view").forEach(el => el.classList.add("hidden"));
-                const target = document.getElementById(sectionId);
-                target.classList.remove("hidden");
-                // Replay the entrance animation every time a section is shown.
-                target.style.animation = "none";
-                void target.offsetWidth;
-                target.style.animation = "";
-                const scroller = document.querySelector(".main-content");
-                if (scroller) {
-                    scroller.scrollTo({ top: 0, behavior: motionIsReduced() ? "auto" : "smooth" });
-                }
-                document.querySelectorAll(".nav-item").forEach(el => el.classList.remove("active"));
-                if (btnElement) btnElement.classList.add("active");
-                if (sectionId === "chatSection") loadChatChannels();
-                if (sectionId === "hrSection") loadHr();
-            });
+            document.querySelectorAll(".section-view").forEach(el => el.classList.add("hidden"));
+            const target = document.getElementById(sectionId);
+            target.classList.remove("hidden");
+            const scroller = document.querySelector(".main-content");
+            if (scroller) scroller.scrollTop = 0;
+            document.querySelectorAll(".nav-item").forEach(el => el.classList.remove("active"));
+            if (btnElement) btnElement.classList.add("active");
+            if (sectionId === "chatSection") loadChatChannels();
+            if (sectionId === "hrSection") loadHr();
         };
 
         window.toggleAuth = function(formType) {
@@ -6940,6 +6969,13 @@ HTML_TEMPLATE = r"""
                     showToast(flowBillingMode === "company"
                         ? `${flowRequestedCompanySize} people needs the 51-100 company plan (Rs 7,999/month). Choose it below to continue.`
                         : `Your per-user plan needs to cover ${flowRequestedCompanySize} people. Confirm the new total below.`, "info");
+                } else if (result.code === "flow_seats_exceeded") {
+                    flowRequestedCompanySize = result.required_seats || size;
+                    flowBillingMode = result.billing_mode || "individual";
+                    flowHeadcountTier = result.required_tier || flowHeadcountTier;
+                    applyFlowUI();
+                    openFlowSection();
+                    showToast(result.error || "Buy more Flow seats before raising the people limit.", "info");
                 } else {
                     showToast(result.error || "Could not update the people limit.", "error");
                 }
@@ -9242,9 +9278,11 @@ def admin_flow():
                     used = max(1, workspace_seat_usage(conn, workspace_id))
                     billing_mode = "company" if seat_limit > 50 else "individual"
                     tier = "51-100" if seat_limit > 50 else "1-50"
+                    grant_limit = min(seat_limit, FLOW_SELF_SERVE_MAX_SEATS) if billing_mode == "company" else seat_limit
+                    plan_seats = grant_limit if billing_mode == "individual" else used
                     expires_at = activate_flow_plan(
-                        conn, workspace_id, billing_mode, tier, used,
-                        "admin", "manual admin grant", seat_limit=seat_limit
+                        conn, workspace_id, billing_mode, tier, plan_seats,
+                        "admin", "manual admin grant", seat_limit=grant_limit
                     )
                     log_history(
                         conn, workspace_id,
@@ -9255,7 +9293,7 @@ def admin_flow():
                         "company_name": workspace_name,
                         "expires_at": expires_at,
                         "seats": used,
-                        "seat_limit": seat_limit,
+                        "seat_limit": grant_limit,
                         "billing_mode": billing_mode,
                     }
 
@@ -10596,6 +10634,7 @@ def edit_task():
         return jsonify({"error": "Invalid priority."}), 400
 
     company_id = str(user["company_id"])
+    old_proof_to_remove = ""
     with get_db() as conn:
         task = conn.execute("SELECT * FROM tasks WHERE id = ? AND company_id = ?", (task_id, company_id)).fetchone()
         if not task:
@@ -10603,12 +10642,33 @@ def edit_task():
         if not assignee_exists(conn, company_id, assigned_to):
             return jsonify({"error": "That employee is not in your workspace."}), 400
 
-        conn.execute(
-            "UPDATE tasks SET title = ?, description = ?, assigned_to = ?, deadline = ?, priority = ? "
-            "WHERE id = ? AND company_id = ?",
-            (title, description, assigned_to, deadline, priority, task_id, company_id)
-        )
-        log_history(conn, company_id, f"Task '{task['title']}' edited by {user['name']}")
+        reassigned = assigned_to != task["assigned_to"]
+        if reassigned:
+            # A new assignee must never inherit someone else's completed status,
+            # proof image or AI verdict. The old photo stays fingerprinted so it
+            # cannot be reused as fresh proof.
+            old_proof_to_remove = task["proof_path"] or ""
+            conn.execute(
+                "UPDATE tasks SET title = ?, description = ?, assigned_to = ?, deadline = ?, priority = ?, "
+                "status = 'Pending', proof_path = '', completed_at = '', ai_comment = '', "
+                "ai_confidence = 0, ai_needs_review = 0 WHERE id = ? AND company_id = ?",
+                (title, description, assigned_to, deadline, priority, task_id, company_id)
+            )
+            log_history(conn, company_id,
+                        f"Task '{task['title']}' reassigned from {task['assigned_to']} to "
+                        f"{assigned_to} by {user['name']}; completion and proof reset")
+        else:
+            conn.execute(
+                "UPDATE tasks SET title = ?, description = ?, assigned_to = ?, deadline = ?, priority = ? "
+                "WHERE id = ? AND company_id = ?",
+                (title, description, assigned_to, deadline, priority, task_id, company_id)
+            )
+            log_history(conn, company_id, f"Task '{task['title']}' edited by {user['name']}")
+    if old_proof_to_remove:
+        try:
+            os.remove(os.path.join(PROOFS_DIR, os.path.basename(old_proof_to_remove)))
+        except OSError:
+            pass
     return jsonify({"success": True})
 
 
@@ -11497,6 +11557,10 @@ def request_leave():
         end_date = datetime.date.fromisoformat(end)
     except ValueError:
         return jsonify({"error": "Choose valid start and end dates."}), 400
+    # Store and compare canonical YYYY-MM-DD strings so alternate ISO inputs
+    # (e.g. 20261220 or week dates) cannot slip past the overlap check.
+    start = start_date.isoformat()
+    end = end_date.isoformat()
     today = now_local().date()
     if start_date < today:
         return jsonify({"error": "Leave cannot start in the past."}), 400
@@ -11724,11 +11788,11 @@ def update_company():
 @app.route("/api/admin/update-company-size", methods=["POST"])
 @require_auth
 def update_company_size():
-    """The CEO can set any workspace people limit.
+    """Set the workspace people limit, within any active paid Flow entitlement.
 
-    The limit is always saved. Flow pricing is separate: >100 people means Flow
-    is handled by the team, and a per-user plan growing past 50 is pointed at the
-    company plan, but neither blocks the CEO from saving the limit.
+    Free workspaces can raise the limit with a contact-sales notice; an active
+    individual Flow plan can only cover the seats that were purchased, and an
+    active company plan cannot grow past 100 people.
     """
     admin = request.current_user
     if admin["role"] != "CEO":
@@ -11750,20 +11814,35 @@ def update_company_size():
             }), 400
 
         flow = flow_plan_status(conn, company_id)
-        if size > FLOW_SELF_SERVE_MAX_SEATS:
+        if flow["active"] and flow["billing_mode"] == "individual":
+            paid = int(flow["seats"] or 0)
+            if size > FLOW_SELF_SERVE_MAX_SEATS:
+                return jsonify({
+                    "error": FLOW_CONTACT_MESSAGE,
+                    "code": "contact_sales",
+                    "contact_email": FLOW_CONTACT_EMAIL,
+                }), 409
+            if size > paid:
+                target_mode = "company" if size > 50 else "individual"
+                return jsonify({
+                    "error": (f"Your Flow plan covers {paid} people. Buy Flow for {size} people "
+                              "before raising the limit."),
+                    "code": "flow_seats_exceeded",
+                    "required_seats": size,
+                    "billing_mode": target_mode,
+                    "required_tier": "51-100" if size > 50 else "1-50",
+                }), 402
+        elif flow["active"] and flow["billing_mode"] == "company" and size > FLOW_SELF_SERVE_MAX_SEATS:
+            return jsonify({
+                "error": FLOW_CONTACT_MESSAGE,
+                "code": "contact_sales",
+                "contact_email": FLOW_CONTACT_EMAIL,
+            }), 409
+        elif not flow["active"] and size > FLOW_SELF_SERVE_MAX_SEATS:
             flow_notice = {
                 "code": "contact_sales",
                 "message": FLOW_CONTACT_MESSAGE,
                 "contact_email": FLOW_CONTACT_EMAIL,
-            }
-        elif flow["active"] and flow["billing_mode"] == "individual" and size > 50:
-            flow_notice = {
-                "code": "flow_upgrade_required",
-                "billing_mode": "company",
-                "required_tier": "51-100",
-                "price": FLOW_COMPANY_PRICES["51-100"],
-                "message": "People limit saved. Flow for 51-100 people uses the "
-                           "Rs 7,999 company plan; you can switch when you reach 51 people.",
             }
 
         conn.execute(

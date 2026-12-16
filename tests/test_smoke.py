@@ -681,6 +681,58 @@ def test_task_comments_and_hr_attendance_leave(client):
     assert overview["can_manage"] is False
     assert overview["pending_leaves"] == []
 
+    # Alternative ISO formats are normalized before the overlap check and storage.
+    compact_start = (today + datetime.timedelta(days=10)).strftime("%Y%m%d")
+    compact_end = (today + datetime.timedelta(days=11)).strftime("%Y%m%d")
+    compact_leave = client.post("/api/hr/leave", headers=auth(employee["token"]), json={
+        "leave_type": "Personal leave", "start_date": compact_start,
+        "end_date": compact_end, "reason": "Compressed date"})
+    assert compact_leave.status_code == 200, compact_leave.get_json()
+    with Tasko.get_db() as conn:
+        stored = conn.execute(
+            "SELECT start_date, end_date FROM leave_requests WHERE user_email = ? "
+            "AND reason = 'Compressed date'", (employee["user"]["email"],)
+        ).fetchone()
+    assert stored["start_date"] == (today + datetime.timedelta(days=10)).isoformat()
+    assert stored["end_date"] == (today + datetime.timedelta(days=11)).isoformat()
+    overlapping_leave = client.post("/api/hr/leave", headers=auth(employee["token"]), json={
+        "leave_type": "Personal leave",
+        "start_date": str(today + datetime.timedelta(days=11)),
+        "end_date": str(today + datetime.timedelta(days=12)), "reason": "Overlap"})
+    assert overlapping_leave.status_code == 409
+
+
+def test_reassigning_a_completed_task_clears_proof_and_ai(client, monkeypatch):
+    monkeypatch.setattr(Tasko, "client", _fake_gemini())
+    employee, task_id, image = _employee_task(client, "Reassign")
+    company_id = str(employee["user"]["company_id"])
+    submitted = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]),
+                            json={"task_id": task_id, "image": image})
+    assert submitted.status_code == 200, submitted.get_json()
+    with Tasko.get_db() as conn:
+        completed = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        ceo = conn.execute("SELECT email, name FROM users WHERE company_id = ? AND role = 'CEO'",
+                           (company_id,)).fetchone()
+    assert completed["status"] == "Completed"
+    old_proof_path = os.path.join(Tasko.PROOFS_DIR, os.path.basename(completed["proof_path"]))
+    assert os.path.exists(old_proof_path)
+    login = client.post("/api/login", json={
+        "email": ceo["email"], "password": "correct-horse-battery", "company_id": company_id})
+    ceo_token = login.get_json()["token"]
+    edited = client.post("/api/tasks/update", headers=auth(ceo_token), json={
+        "task_id": task_id, "title": "Clean the desk", "description": "Photo of the clean desk",
+        "assigned_to": ceo["name"], "deadline": "", "priority": "High"})
+    assert edited.status_code == 200, edited.get_json()
+    with Tasko.get_db() as conn:
+        reset = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    assert reset["assigned_to"] == ceo["name"]
+    assert reset["status"] == "Pending"
+    assert reset["proof_path"] == ""
+    assert reset["completed_at"] == ""
+    assert reset["ai_comment"] == ""
+    assert reset["ai_needs_review"] == 0
+    assert not os.path.exists(old_proof_path)
+
 
 def test_http_only_cookie_session_and_logout(client):
     ceo = signup(client, "Cookie", "cookie@flow.test", company_name="Cookie Co")
@@ -1763,20 +1815,23 @@ def test_more_than_hundred_people_must_contact_us(client):
     assert rows["c"] == 0
 
 
-def test_ceo_can_set_any_people_limit_and_flow_only_warns(client):
+def test_people_limit_cannot_outgrow_purchased_flow_seats(client):
     ceo = signup(client, "SizeBoss", "sizeboss@capacity.test", company_name="Size Co",
                  company_size=5)
     headers = auth(ceo["token"])
     flow = enable_flow(client, ceo["token"], "individual", "1-50", company_size=5)["flow"]
     assert flow["seat_limit"] == 5
+    assert flow["seats"] == 5
 
-    # The CEO can always raise the limit; Flow pricing is a separate concern.
+    # Raising the limit without buying seats is refused; Flow stays at 5 seats.
     raised = client.post("/api/admin/update-company-size", headers=headers,
                          json={"company_size": 8})
-    assert raised.status_code == 200, raised.get_json()
-    assert raised.get_json()["seat_limit"] == 8
-    assert raised.get_json()["flow"]["seat_limit"] == 8
+    assert raised.status_code == 402, raised.get_json()
+    assert raised.get_json()["code"] == "flow_seats_exceeded"
+    assert raised.get_json()["required_seats"] == 8
+    assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 5
 
+    # Buying 8 seats allows the limit to be 8.
     started = start_flow_checkout(client, ceo["token"], "individual", "1-50",
                                   company_size=8)
     assert started.status_code == 200, started.get_json()
@@ -1785,22 +1840,16 @@ def test_ceo_can_set_any_people_limit_and_flow_only_warns(client):
     assert deliver_payu(client, checkout).status_code == 200
     assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 8
 
-    # Past 50 the limit still saves; Flow recommends the company plan when the
-    # workspace actually reaches 51-100 people.
+    # The paid 8-seat plan cannot be stretched to 60 or 666 people.
     over_fifty = client.post("/api/admin/update-company-size", headers=headers,
                              json={"company_size": 60})
-    assert over_fifty.status_code == 200, over_fifty.get_json()
-    assert over_fifty.get_json()["seat_limit"] == 60
-    assert over_fifty.get_json()["flow_notice"]["code"] == "flow_upgrade_required"
-
-    # 666 people must save. Flow for >100 is handled by the team, but the limit
-    # itself is never refused.
+    assert over_fifty.status_code == 402
+    assert over_fifty.get_json()["code"] == "flow_seats_exceeded"
     huge = client.post("/api/admin/update-company-size", headers=headers,
                        json={"company_size": 666})
-    assert huge.status_code == 200, huge.get_json()
-    assert huge.get_json()["seat_limit"] == 666
-    assert huge.get_json()["flow_notice"]["code"] == "contact_sales"
-    assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 666
+    assert huge.status_code == 409
+    assert huge.get_json()["code"] == "contact_sales"
+    assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 8
 
     # A limit below the people already inside is refused.
     small = client.post("/api/admin/update-company-size", headers=headers, json={"company_size": 0})
@@ -1825,7 +1874,8 @@ def test_individual_plan_unlocks_only_the_seats_it_pays_for(client):
 
     raised = client.post("/api/admin/update-company-size", headers=headers,
                          json={"company_size": 3})
-    assert raised.status_code == 200, raised.get_json()
+    assert raised.status_code == 402
+    assert raised.get_json()["code"] == "flow_seats_exceeded"
 
     started = client.post("/api/flow/checkout", headers=headers, json={
         "billing_mode": "individual", "headcount_tier": "1-50", "company_size": 3,
@@ -1834,6 +1884,8 @@ def test_individual_plan_unlocks_only_the_seats_it_pays_for(client):
     checkout = started.get_json()["checkout"]
     assert checkout["seats"] == 3
     assert checkout["amount_paise"] == 3 * 14900
+    assert deliver_payu(client, checkout).status_code == 200
+    assert client.get("/api/flow/status", headers=headers).get_json()["flow"]["seat_limit"] == 3
 
 
 # ---------------------------------------------------------------------------
