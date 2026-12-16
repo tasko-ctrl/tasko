@@ -548,6 +548,19 @@ def init_db():
                 done_by TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (log_date, routine_id)
             );
+            CREATE TABLE IF NOT EXISTS proof_fingerprints (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id TEXT NOT NULL,
+                task_id INTEGER NOT NULL,
+                user_email TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                phash TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_proof_fp_company
+                ON proof_fingerprints (company_id, created_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_proof_fp_sha
+                ON proof_fingerprints (company_id, sha256);
             CREATE TABLE IF NOT EXISTS history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 company_id TEXT NOT NULL,
@@ -960,6 +973,31 @@ def shrink_proof_image(image_bytes, fmt):
     except Exception:
         app.logger.exception("Could not shrink the proof image; keeping the original")
         return image_bytes, ALLOWED_IMAGE_TYPES.get(fmt, "image/jpeg"), fmt
+
+
+def proof_fingerprints(image_bytes):
+    """Return (sha256_hex, 64-bit dHash hex) for an uploaded proof image."""
+    sha = hashlib.sha256(image_bytes).hexdigest()
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as opened:
+            gray = ImageOps.grayscale(opened).resize((9, 8), Image.LANCZOS)
+            pixels = list(gray.getdata())
+            bits = 0
+            for row in range(8):
+                base = row * 9
+                for col in range(8):
+                    bits = (bits << 1) | (1 if pixels[base + col] > pixels[base + col + 1] else 0)
+            return sha, f"{bits:016x}"
+    except Exception:
+        return sha, ""
+
+
+def phash_distance(a, b):
+    """Hamming distance between two 64-bit hex dHashes; 65 means invalid."""
+    try:
+        return bin(int(str(a), 16) ^ int(str(b), 16)).count("1")
+    except (TypeError, ValueError):
+        return 65
 
 
 def ai_daily_limit(conn, company_id, flow_active):
@@ -9604,6 +9642,7 @@ def delete_own_account():
                 marks = ",".join("?" for _ in routine_ids)
                 conn.execute(f"DELETE FROM daily_logs WHERE routine_id IN ({marks})", routine_ids)
             for table in ("team_members", "teams", "tasks", "routines", "history", "messages",
+                          "proof_fingerprints",
                           "plan_requests", "checkout_sessions", "ai_log", "workspace_plans",
                           "pending_signups", "users"):
                 conn.execute(f"DELETE FROM {table} WHERE company_id = ?", (company_id,))
@@ -10091,6 +10130,7 @@ def verify_proof():
     if not mime_type:
         return jsonify({"error": "Please upload a JPG, PNG or WEBP image."}), 400
     image_bytes, mime_type, detected_format = shrink_proof_image(image_bytes, detected_format)
+    image_sha, image_phash = proof_fingerprints(image_bytes)
     cleanup_old_proofs()
 
     # --- Look up the task (then release the database while the AI thinks) ---
@@ -10102,6 +10142,23 @@ def verify_proof():
         return jsonify({"error": "You can only submit proof for tasks assigned to you."}), 403
     if task["status"] == "Completed":
         return jsonify({"error": "This task is already completed."}), 400
+    if is_rate_limited("proof_task", f"{user['email']}:{task_id}", 1, 10):
+        return jsonify({"error": "Give this task a few seconds between proof uploads."}), 429
+    if is_rate_limited("proof_workspace", str(user["company_id"]), 40, 300):
+        return jsonify({"error": "This workspace is submitting proofs too quickly. Try again shortly."}), 429
+
+    # Reject the same photo (or a near-identical crop) before spending AI quota.
+    with get_db() as conn:
+        seen = conn.execute(
+            "SELECT sha256, phash FROM proof_fingerprints WHERE company_id = ? "
+            "ORDER BY id DESC LIMIT 10000", (str(user["company_id"]),)
+        ).fetchall()
+    for row in seen:
+        if (image_sha and row["sha256"] == image_sha) or (
+            image_phash and row["phash"] and phash_distance(image_phash, row["phash"]) <= 6
+        ):
+            return jsonify({"error": "This photo was already submitted in this workspace. "
+                                     "Please upload a fresh photo taken for this task."}), 400
 
     if not client:
         return jsonify({"error": "AI verification is not set up yet. Ask your workspace owner to add the GEMINI_API_KEY."}), 503
@@ -10221,6 +10278,11 @@ def verify_proof():
             pass
 
     with get_db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO proof_fingerprints "
+            "(company_id, task_id, user_email, sha256, phash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (str(user["company_id"]), task_id, user["email"], image_sha, image_phash, int(time.time()))
+        )
         conn.execute(
             "UPDATE tasks SET status = ?, ai_comment = ?, ai_confidence = ?, "
             "ai_needs_review = ?, proof_path = ?, completed_at = ? "
@@ -10356,6 +10418,16 @@ def approve_user():
         ).fetchone()
         if not target:
             return jsonify({"error": "Pending user not found in your workspace."}), 404
+        seat_limit = workspace_seat_limit(conn, str(admin["company_id"]))
+        approved_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM users WHERE company_id = ? AND status = 'Approved'",
+            (str(admin["company_id"]),)
+        ).fetchone()["c"]
+        if int(approved_count) + 1 > seat_limit:
+            return jsonify({
+                "error": f"Workspace is full ({approved_count} of {seat_limit} seats). "
+                         "Increase the people limit in Settings before approving another person."
+            }), 409
 
         conn.execute(
             "UPDATE users SET status = 'Approved', stance = ?, permissions = ? WHERE email = ?",

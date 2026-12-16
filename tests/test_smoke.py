@@ -489,6 +489,74 @@ def test_admin_can_grant_flow_for_thirty_days_by_workspace_id(client):
     assert "Admin granted 30 days of Flow" in action
 
 
+def test_reused_or_near_duplicate_proof_photo_is_rejected(client, monkeypatch):
+    monkeypatch.setattr(Tasko, "client", _fake_gemini())
+    employee, task_id, image = _employee_task(client, "Dup")
+    company_id = str(employee["user"]["company_id"])
+    with Tasko.get_db() as conn:
+        conn.execute(
+            "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, company_id) "
+            "VALUES (?, ?, ?, ?, ?, 'Pending', ?)",
+            ("Second desk task", "Photo of the clean desk", employee["user"]["name"], "", "Medium", company_id)
+        )
+        second_task_id = conn.execute(
+            "SELECT id FROM tasks WHERE company_id = ? AND title = 'Second desk task'", (company_id,)
+        ).fetchone()["id"]
+    first = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]),
+                        json={"task_id": task_id, "image": image})
+    assert first.status_code == 200, first.get_json()
+    reused = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]),
+                         json={"task_id": second_task_id, "image": image})
+    assert reused.status_code == 400
+    assert "already submitted" in reused.get_json()["error"]
+
+
+def test_approval_cannot_exceed_the_people_limit(client):
+    ceo = signup(client, "CapCEO", "capceo@flow.test", company_name="Cap Co", company_size=2)
+    company_id = str(ceo["user"]["company_id"])
+    signup(client, "One", "one@cap.test", role="Employee", company_id=company_id)
+    approved_one = client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": "one@cap.test", "stance": "Team Member", "permissions": []})
+    assert approved_one.status_code == 200
+    with Tasko.get_db() as conn:
+        conn.execute(
+            "INSERT INTO users (email,name,password_hash,role,status,stance,permissions,company_id,company_name) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            ("two@cap.test", "Two", "x", "Employee", "Pending", "Team Member", "[]",
+             company_id, "Cap Co")
+        )
+    blocked = client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": "two@cap.test", "stance": "Team Member", "permissions": []})
+    assert blocked.status_code == 409
+    assert "Workspace is full" in blocked.get_json()["error"]
+
+
+def test_proof_routes_are_workspace_scoped_and_kicked_tokens_die(client):
+    first = signup(client, "FirstOwner", "firstowner@flow.test", company_name="First Co")
+    second = signup(client, "SecondOwner", "secondowner@flow.test", company_name="Second Co")
+    client.post("/api/tasks", headers=auth(first["token"]), json={
+        "title": "Private task", "assigned_to": "FirstOwner"})
+    with Tasko.get_db() as conn:
+        task_id = conn.execute("SELECT id FROM tasks WHERE title = 'Private task'").fetchone()["id"]
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), "orange").save(buf, "JPEG")
+    image = base64.b64encode(buf.getvalue()).decode()
+    assert client.get(f"/api/tasks/proof/{task_id}", headers=auth(second["token"])).status_code == 404
+    assert client.post("/api/tasks/verify-proof", headers=auth(second["token"]), json={
+        "task_id": task_id, "image": image}).status_code == 404
+
+    employee = signup(client, "Kicked", "kicked@first.test", role="Employee",
+                      company_id=str(first["user"]["company_id"]))
+    assert client.post("/api/admin/approve-user", headers=auth(first["token"]), json={
+        "email": "kicked@first.test", "stance": "Team Member", "permissions": []}).status_code == 200
+    assert client.post("/api/admin/kick-employee", headers=auth(first["token"]), json={
+        "email": "kicked@first.test"}).status_code == 200
+    assert client.get("/api/data", headers=auth(employee["token"])).status_code == 403
+    assert client.get("/api/tasks/proof/%d" % task_id, headers=auth(employee["token"])).status_code == 403
+    demo = client.get("/demo").get_data(as_text=True)
+    assert "/api/" not in demo
+
+
 def test_http_only_cookie_session_and_logout(client):
     ceo = signup(client, "Cookie", "cookie@flow.test", company_name="Cookie Co")
     login = client.post("/api/login", json={
@@ -1849,12 +1917,25 @@ def test_daily_ai_allowance_is_enforced_and_failures_are_refunded(client, monkey
     monkeypatch.setattr(Tasko, "client", _fake_gemini(fail_models=set(Tasko.GEMINI_MODELS), error="500 internal"))
     assert client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json=body).status_code in (502, 503)
     # ...so the next real check still works (and is rejected, so the task stays open)...
+    Tasko.clear_rate_limits()
     monkeypatch.setattr(Tasko, "client", Rejecting())
     first = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json=body)
     assert first.status_code == 200 and first.get_json()["status"] == "Failed"
-    # ...and the one after that hits the daily limit.
+    # ...and the one after that hits the daily limit (with a fresh image so it is not
+    # rejected as a duplicate before reaching the allowance check).
     Tasko.clear_rate_limits()
-    second = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json=body)
+    import base64 as _b64
+    import io as _io
+    from PIL import Image as _Image, ImageDraw as _ImageDraw
+    buffer = _io.BytesIO()
+    _img = _Image.new("RGB", (48, 48), "navy")
+    _draw = _ImageDraw.Draw(_img)
+    _draw.rectangle((0, 0, 24, 24), fill="white")
+    _draw.rectangle((24, 24, 48, 48), fill="white")
+    _img.save(buffer, format="JPEG")
+    second = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json={
+        "task_id": task_id, "image": _b64.b64encode(buffer.getvalue()).decode(), "mime_type": "image/jpeg"
+    })
     assert second.status_code == 429 and "AI proof checks" in second.get_json()["error"]
 
 

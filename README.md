@@ -249,7 +249,8 @@ pytest -q
 
 - Accounts created before e-mail verification existed were not verified.
 - Rate limits are kept in memory per worker; move them to Redis if you scale out.
-- There is no automatic backup: copy the whole `DATA_DIR` volume on a schedule.
+- Local rolling SQLite backups (last 7) are written to `DATA_DIR/backups`; set
+  `BACKUP_UPLOAD_URL` for offsite copies and still keep a Railway volume backup.
 - Brevo can only send from an address you verified. Without your own domain, mail from a
   free address (e.g. Gmail) may land in spam; add a custom domain before a public launch.
 - SQLite is fine for small teams. The workspace refresh polls `/api/data`; if a
