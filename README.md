@@ -11,7 +11,9 @@ mandatory e-mail verification (6-digit code via Brevo) and optional Twilio phone
 - Tasks with title, instructions, deadline, priority and AI proof verification
 - Daily routines that reset at midnight in `APP_TIMEZONE`
 - List and Kanban views, filters, search and sorting
-- Workspace chat with incremental polling
+- Workspace chat with channels, direct messages, @mentions and channel file sharing (Flow)
+- Threaded comments on every task
+- People Ops: daily attendance check-in/out and leave requests with manager approval
 - Activity log, employee role/permission editing, kick (with re-apply support)
 - Sign-up requires a 6-digit code e-mailed through Brevo (no account exists until it is entered)
 - Forgot password: e-mailed 6-digit code, then a new password; all old sessions are logged out

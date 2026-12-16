@@ -5,6 +5,7 @@ They run against a throwaway SQLite database in a temp folder, so the real
 """
 
 import base64
+import datetime
 import hashlib  # noqa: E402
 import io
 import os
@@ -194,7 +195,8 @@ def test_landing_and_app_pages(client):
     for marker in ("id=\"tour\"", "/static/landing/dashboard.png", "id=\"ai-proof\"",
                    "id=\"pricing\"", "id=\"stories\"", "/demo", "Free vs Flow",
                    "Everything in Free, plus:", "50/day up to 50 people",
-                   "For the technically curious"):
+                   "For the technically curious", "Channels, DMs and file sharing are Flow-only",
+                   "Task comments and People Ops"):
         assert marker in landing, marker
     app_page = client.get("/app").get_data(as_text=True)
     assert 'name="viewport"' in app_page
@@ -571,6 +573,113 @@ def test_existing_proof_files_are_backfilled_into_the_fingerprint_table(client, 
         row = conn.execute("SELECT sha256, phash FROM proof_fingerprints WHERE task_id = ?",
                            (task_id,)).fetchone()
     assert row and len(row["sha256"]) == 64 and row["phash"]
+
+
+def test_chat_channels_dms_mentions_and_file_sharing(client):
+    ceo = signup(client, "Boss", "boss@channels.test", company_name="Channels Co")
+    company_id = str(ceo["user"]["company_id"])
+    employee = signup(client, "Mina", "mina@channels.test", role="Employee", company_id=company_id)
+    outsider = signup(client, "Omar", "omar@channels.test", role="Employee", company_id=company_id)
+    for email in ("mina@channels.test", "omar@channels.test"):
+        assert client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+            "email": email, "stance": "Team Member", "permissions": []}).status_code == 200
+    enable_flow(client, ceo["token"])
+
+    listed = client.get("/api/chat/channels", headers=auth(employee["token"]))
+    assert listed.status_code == 200
+    assert any(c["name"] == "general" for c in listed.get_json()["channels"])
+    created = client.post("/api/chat/channels", headers=auth(ceo["token"]), json={"name": "Ops"})
+    assert created.status_code == 200
+    channel_id = created.get_json()["channel_id"]
+    sent = client.post("/api/chat", headers=auth(employee["token"]), json={
+        "channel_id": channel_id, "text": "@Boss stock check done"})
+    assert sent.status_code == 200, sent.get_json()
+    messages = client.get(f"/api/chat?channel_id={channel_id}", headers=auth(ceo["token"])).get_json()["messages"]
+    assert messages[0]["text"] == "@Boss stock check done"
+    assert ceo["user"]["email"] in messages[0]["mentions"]
+    assert messages[0]["mentioned_me"] is True
+
+    dm = client.post("/api/chat/dms", headers=auth(ceo["token"]), json={"email": "mina@channels.test"})
+    assert dm.status_code == 200
+    dm_id = dm.get_json()["channel_id"]
+    dms = client.get("/api/chat/channels", headers=auth(employee["token"])).get_json()["dms"]
+    assert any(d["id"] == dm_id and d["peer_name"] == "Boss" for d in dms)
+    assert client.get(f"/api/chat?channel_id={dm_id}", headers=auth(employee["token"])).status_code == 200
+    assert client.get(f"/api/chat?channel_id={dm_id}", headers=auth(outsider["token"])).status_code == 404
+    assert client.post("/api/chat", headers=auth(ceo["token"]), json={
+        "channel_id": dm_id, "text": "DM to Mina"}).status_code == 200
+
+    upload = client.post("/api/chat/files", headers=auth(ceo["token"]),
+                         data={"channel_id": str(channel_id),
+                               "file": (io.BytesIO(b"stock photo notes"), "ops-notes.txt")},
+                         content_type="multipart/form-data")
+    assert upload.status_code == 200, upload.get_json()
+    file_id = upload.get_json()["file_id"]
+    download = client.get(f"/api/files/{file_id}", headers=auth(employee["token"]))
+    assert download.status_code == 200
+    assert download.data == b"stock photo notes"
+    assert "attachment" in download.headers.get("Content-Disposition", "")
+    files = client.get(f"/api/chat/files?channel_id={channel_id}", headers=auth(ceo["token"])).get_json()["files"]
+    assert files[0]["original_name"] == "ops-notes.txt"
+    private_upload = client.post("/api/chat/files", headers=auth(ceo["token"]),
+                                 data={"channel_id": str(dm_id),
+                                       "file": (io.BytesIO(b"private dm file"), "dm.txt")},
+                                 content_type="multipart/form-data")
+    assert private_upload.status_code == 200
+    private_file_id = private_upload.get_json()["file_id"]
+    assert client.get(f"/api/files/{private_file_id}", headers=auth(employee["token"])).status_code == 200
+    assert client.get(f"/api/files/{private_file_id}", headers=auth(outsider["token"])).status_code == 404
+
+
+def test_task_comments_and_hr_attendance_leave(client):
+    employee, task_id, _image = _employee_task(client, "HR")
+    ceo_token = None
+    with Tasko.get_db() as conn:
+        company_id = str(conn.execute("SELECT company_id FROM users WHERE email = ?",
+                                      (employee["user"]["email"],)).fetchone()["company_id"])
+        ceo_email = conn.execute("SELECT email FROM users WHERE company_id = ? AND role = 'CEO'",
+                                 (company_id,)).fetchone()["email"]
+    # The helper creates both accounts; log in as the CEO to review leave and read comments.
+    ceo = client.post("/api/login", json={"email": ceo_email, "password": "correct-horse-battery",
+                                           "company_id": company_id}).get_json()
+    ceo_token = ceo["token"]
+
+    posted = client.post(f"/api/tasks/{task_id}/comments", headers=auth(employee["token"]),
+                         json={"body": "Shelf labels need a second pass."})
+    assert posted.status_code == 200
+    comments = client.get(f"/api/tasks/{task_id}/comments", headers=auth(ceo_token)).get_json()["comments"]
+    assert comments[0]["body"] == "Shelf labels need a second pass."
+    assert comments[0]["author_name"] == employee["user"]["name"]
+
+    checked_in = client.post("/api/hr/attendance/check-in", headers=auth(employee["token"]), json={})
+    assert checked_in.status_code == 200
+    assert client.post("/api/hr/attendance/check-in", headers=auth(employee["token"]), json={}).status_code == 409
+    checked_out = client.post("/api/hr/attendance/check-out", headers=auth(employee["token"]), json={})
+    assert checked_out.status_code == 200
+    assert client.post("/api/hr/attendance/check-out", headers=auth(employee["token"]), json={}).status_code == 409
+
+    today = Tasko.now_local().date()
+    leave = client.post("/api/hr/leave", headers=auth(employee["token"]), json={
+        "leave_type": "Annual leave", "start_date": str(today + datetime.timedelta(days=1)),
+        "end_date": str(today + datetime.timedelta(days=2)), "reason": "Family event"})
+    assert leave.status_code == 200, leave.get_json()
+    overlap = client.post("/api/hr/leave", headers=auth(employee["token"]), json={
+        "leave_type": "Annual leave", "start_date": str(today + datetime.timedelta(days=2)),
+        "end_date": str(today + datetime.timedelta(days=3)), "reason": "Overlap"})
+    assert overlap.status_code == 409
+    with Tasko.get_db() as conn:
+        leave_id = conn.execute("SELECT id FROM leave_requests WHERE user_email = ?",
+                                (employee["user"]["email"],)).fetchone()["id"]
+    assert client.post(f"/api/hr/leave/{leave_id}/review", headers=auth(employee["token"]),
+                       json={"status": "Approved"}).status_code == 403
+    approved = client.post(f"/api/hr/leave/{leave_id}/review", headers=auth(ceo_token),
+                           json={"status": "Approved"})
+    assert approved.status_code == 200
+    overview = client.get("/api/hr", headers=auth(employee["token"])).get_json()
+    assert overview["my_leaves"][0]["status"] == "Approved"
+    assert overview["today_attendance"]["check_in_at"]
+    assert overview["can_manage"] is False
+    assert overview["pending_leaves"] == []
 
 
 def test_http_only_cookie_session_and_logout(client):

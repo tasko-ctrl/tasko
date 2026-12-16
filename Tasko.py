@@ -73,6 +73,8 @@ DB_PATH = os.path.join(DATA_DIR, "tasko.db")
 # They live on the volume next to the database, so they survive redeploys.
 PROOFS_DIR = os.path.join(DATA_DIR, "proofs")
 os.makedirs(PROOFS_DIR, exist_ok=True)
+CHAT_UPLOADS_DIR = os.path.join(DATA_DIR, "uploads")
+os.makedirs(CHAT_UPLOADS_DIR, exist_ok=True)
 # Product documentation that ships with the code (not user data, so not on the volume).
 DOCS_DIR = os.path.join(BASE_DIR, "docs")
 
@@ -159,12 +161,14 @@ def now_local():
 
 
 # --- Limits & allowed values ---
-ALL_PERMISSIONS = ["handle_approvals", "kick_employees", "config_routines", "modify_stances", "assign_tasks", "view_logs"]
+ALL_PERMISSIONS = ["handle_approvals", "kick_employees", "config_routines", "modify_stances",
+                   "assign_tasks", "view_logs", "manage_leave"]
 VALID_PRIORITIES = ("Low", "Medium", "High")
 ALLOWED_IMAGE_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
 MAX_PROOF_BYTES = 6 * 1024 * 1024
 # Refuse images whose pixel count is absurd (protection against decompression bombs).
 MAX_IMAGE_PIXELS = 40_000_000
+MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024
 MIN_PASSWORD_LENGTH = 8
 EMAIL_RE = re.compile(r"^[^@\s'\"<>\\]+@[^@\s'\"<>\\]+\.[^@\s'\"<>\\]+$")
 
@@ -209,7 +213,7 @@ PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
 FLOW_GATED_FEATURES = {
     "daily_routines": "Set daily routines",
     "employee_permissions": "Employee permissions",
-    "team_chat": "Team chat",
+    "team_chat": "Channels, DMs & file sharing",
 }
 FLOW_HEADCOUNT_TIERS = ["1-50", "51-100"]
 FLOW_COMPANY_PRICES = {          # whole-company monthly price in rupees
@@ -572,7 +576,81 @@ def init_db():
                 company_id TEXT NOT NULL,
                 sender TEXT NOT NULL,
                 text TEXT NOT NULL,
-                time TEXT NOT NULL
+                time TEXT NOT NULL,
+                channel_id INTEGER,
+                file_id INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS chat_channels (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id TEXT NOT NULL,
+                name TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'channel',
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                dm_key TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_channel_name
+                ON chat_channels (company_id, name) WHERE kind = 'channel';
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_dm_key
+                ON chat_channels (company_id, dm_key) WHERE dm_key IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS chat_channel_members (
+                channel_id INTEGER NOT NULL,
+                company_id TEXT NOT NULL,
+                user_email TEXT NOT NULL,
+                joined_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (channel_id, user_email)
+            );
+            CREATE TABLE IF NOT EXISTS chat_mentions (
+                message_id INTEGER NOT NULL,
+                company_id TEXT NOT NULL,
+                channel_id INTEGER NOT NULL,
+                mentioned_email TEXT NOT NULL,
+                PRIMARY KEY (message_id, mentioned_email)
+            );
+            CREATE TABLE IF NOT EXISTS chat_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id TEXT NOT NULL,
+                channel_id INTEGER NOT NULL,
+                uploader_email TEXT NOT NULL,
+                uploader_name TEXT NOT NULL DEFAULT '',
+                original_name TEXT NOT NULL,
+                stored_name TEXT NOT NULL,
+                mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+                size INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS task_comments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id INTEGER NOT NULL,
+                company_id TEXT NOT NULL,
+                author_email TEXT NOT NULL,
+                author_name TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS attendance (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id TEXT NOT NULL,
+                user_email TEXT NOT NULL,
+                user_name TEXT NOT NULL DEFAULT '',
+                work_date TEXT NOT NULL,
+                check_in_at INTEGER NOT NULL,
+                check_out_at INTEGER,
+                UNIQUE (company_id, user_email, work_date)
+            );
+            CREATE TABLE IF NOT EXISTS leave_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id TEXT NOT NULL,
+                user_email TEXT NOT NULL,
+                user_name TEXT NOT NULL DEFAULT '',
+                leave_type TEXT NOT NULL DEFAULT 'Leave',
+                start_date TEXT NOT NULL,
+                end_date TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'Pending',
+                reviewed_by TEXT NOT NULL DEFAULT '',
+                reviewed_at INTEGER,
+                created_at INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS workspace_plans (
                 company_id TEXT PRIMARY KEY,
@@ -764,6 +842,17 @@ def init_db():
             ("checkout_sessions", "failure_reason", "failure_reason TEXT NOT NULL DEFAULT ''"),
             ("checkout_sessions", "verified_at", "verified_at INTEGER"),
             ("checkout_sessions", "activated_at", "activated_at INTEGER"),
+        ):
+            existing_cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+            if column not in existing_cols:
+                try:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+                except sqlite3.OperationalError:
+                    pass
+        # Channels and chat file attachments were added after the original single chat.
+        for table, column, ddl in (
+            ("messages", "channel_id", "channel_id INTEGER"),
+            ("messages", "file_id", "file_id INTEGER"),
         ):
             existing_cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
             if column not in existing_cols:
@@ -2317,6 +2406,42 @@ HTML_TEMPLATE = r"""
             to { opacity: 0; transform: translateY(-20px) scale(0.95); }
         }
 
+        .chat-shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 14px; height: calc(100vh - 170px); min-height: 520px; }
+        .chat-channels { background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px; overflow-y: auto; }
+        .chat-channels h4 { margin: 12px 0 6px; font-size: 0.68em; text-transform: uppercase; letter-spacing: 0.08em; color: var(--subtext); }
+        .chat-channels h4:first-child { margin-top: 0; }
+        .chat-channel-btn { display: flex; width: 100%; align-items: center; gap: 6px; text-align: left; padding: 8px 10px; margin: 2px 0; background: transparent; border: 0; box-shadow: none; color: var(--subtext); font-size: 0.82em; border-radius: 8px; cursor: pointer; }
+        .chat-channel-btn:hover { background: rgba(94,106,210,0.1); color: var(--text-color); }
+        .chat-channel-btn.active { background: rgba(94,106,210,0.18); color: var(--text-color); }
+        .chat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+        .chat-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+        .chat-shell .chat-box { height: auto; flex: 1; margin-bottom: 10px; min-height: 240px; }
+        .chat-compose { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        .chat-compose input[type=text] { flex: 1; min-width: 180px; margin: 0; }
+        .chat-compose button { width: auto; margin: 0; padding: 10px 16px; }
+        .chat-files { max-height: 105px; overflow-y: auto; margin-top: 10px; padding: 10px; background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 10px; font-size: 0.8em; }
+        .chat-files a { color: var(--accent); }
+        .chat-attachment { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 5px 9px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--accent); text-decoration: none; font-size: 0.88em; }
+        .chat-mention { color: #c4b5fd; background: rgba(139,92,246,0.16); border-radius: 4px; padding: 0 3px; font-weight: 600; }
+        .mention-menu { position: absolute; z-index: 80; background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 10px; box-shadow: 0 12px 30px rgba(0,0,0,0.5); padding: 5px; max-height: 200px; overflow-y: auto; }
+        .mention-menu button { display: block; width: 100%; text-align: left; padding: 7px 10px; background: transparent; border: 0; box-shadow: none; color: var(--text-color); font-size: 0.82em; border-radius: 6px; }
+        .mention-menu button:hover { background: var(--input-bg); }
+        .comment-item { padding: 10px 12px; margin: 8px 0; background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 10px; font-size: 0.86em; }
+        .comment-item .meta { font-size: 0.78em; color: var(--subtext); margin-bottom: 4px; }
+        .hr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+        .hr-card { background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 12px; padding: 18px; }
+        .hr-card h3 { margin: 0 0 12px; font-size: 1em; }
+        .hr-row { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border-color); font-size: 0.82em; }
+        .hr-row:last-child { border-bottom: 0; }
+        .hr-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.78em; background: var(--card-bg); border: 1px solid var(--border-color); }
+        .hr-pill.ok { color: #34d399; }
+        .hr-pill.pending { color: #fbbf24; }
+        .hr-pill.bad { color: #f87171; }
+        @media (max-width: 800px) {
+            .chat-shell { grid-template-columns: 1fr; height: auto; }
+            .chat-channels { max-height: 190px; }
+            .hr-grid { grid-template-columns: 1fr; }
+        }
         .chat-box { height: 400px; overflow-y: scroll; border: 1px solid var(--border-color); background: var(--input-bg); padding: 18px; border-radius: 12px; margin-bottom: 16px; scroll-behavior: smooth; }
         .chat-message { margin-bottom: 14px; font-size: 0.9em; line-height: 1.5; animation: fadeInScale 0.3s var(--ease-out-expo); }
         h2, h3, h4 { margin-top: 0; font-weight: 600; letter-spacing: -0.01em; }
@@ -3310,6 +3435,7 @@ HTML_TEMPLATE = r"""
                 <button type="button" id="navApprovals" class="nav-item ceo-only hidden" onclick="switchSection('approvalsSection', this)">Employee Approvals <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
                 <button type="button" id="navChat" class="nav-item" onclick="switchSection('chatSection', this)">Team Chat <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
                 <button type="button" id="navTeams" class="nav-item hidden" onclick="switchSection('teamsSection', this)">Teams</button>
+                <button type="button" id="navHr" class="nav-item" onclick="switchSection('hrSection', this)">People Ops</button>
                 <button type="button" id="navFlow" class="nav-item" onclick="switchSection('flowSection', this)">Flow <span id="navFlowBadge" class="flow-nav-badge">Upgrade</span></button>
                 <button type="button" id="navLogs" class="nav-item" onclick="switchSection('logsSection', this)">Activity Logs</button>
                 <button type="button" id="navSettings" class="nav-item" onclick="switchSection('settingsSection', this)">Settings</button>
@@ -3506,16 +3632,76 @@ HTML_TEMPLATE = r"""
             </div>
 
             <div id="chatSection" class="section-view hidden">
-                <div class="card" style="height:calc(100vh - 120px); display:flex; flex-direction:column;">
-                    <h2>Live Workspace Chat</h2>
+                <div class="card" style="min-height:calc(100vh - 120px);">
                     <div class="flow-gate hidden" data-flow-gate="team_chat">
-                        <div><b>Flow required:</b> team chat is a Flow feature.</div>
+                        <div><b>Flow required:</b> channels, DMs and file sharing are Flow features.</div>
                         <button type="button" onclick="openFlowSection()">View Flow</button>
                     </div>
-                    <div id="chatBox" class="chat-box" style="flex:1;"></div>
-                    <div id="chatComposer" style="display:flex; gap:12px; margin-top:auto;">
-                        <input type="text" id="chatInput" placeholder="Type a message to the team..." onkeydown="if(event.key==='Enter') sendChatMessage()" style="margin:0;">
-                        <button type="button" onclick="sendChatMessage()" style="width: auto; margin:0; padding:0 28px;">Send</button>
+                    <div class="chat-shell">
+                        <aside class="chat-channels">
+                            <h4>Channels</h4>
+                            <div id="chatChannels"></div>
+                            <button type="button" onclick="openChannelCreate()" style="width:100%; padding:7px 10px; font-size:0.78em; background:transparent; border:1px dashed var(--border-color); box-shadow:none; color:var(--subtext);">+ New channel</button>
+                            <h4>Direct messages</h4>
+                            <div id="chatDms"></div>
+                            <button type="button" onclick="openDmCreate()" style="width:100%; padding:7px 10px; font-size:0.78em; background:transparent; border:1px dashed var(--border-color); box-shadow:none; color:var(--subtext);">+ New DM</button>
+                        </aside>
+                        <div class="chat-main">
+                            <div class="chat-header">
+                                <div><b id="chatChannelTitle"># general</b> <span id="chatChannelMeta" style="font-size:0.78em; color:var(--subtext);"></span></div>
+                                <button type="button" onclick="refreshChatNow()" style="width:auto; padding:7px 12px; font-size:0.78em; background:var(--input-bg); border:1px solid var(--border-color); box-shadow:none;">Refresh</button>
+                            </div>
+                            <div id="chatBox" class="chat-box"></div>
+                            <div class="chat-compose">
+                                <input type="text" id="chatInput" placeholder="Message #general — type @ to mention someone" oninput="updateMentionMenu()" onkeydown="handleChatKeydown(event)" autocomplete="off">
+                                <input type="file" id="chatFileInput" style="display:none;" onchange="uploadChatFile(this)">
+                                <button type="button" onclick="document.getElementById('chatFileInput').click()" title="Share a file" style="background:var(--input-bg); border:1px solid var(--border-color); box-shadow:none;">Attach</button>
+                                <button type="button" onclick="sendChatMessage()">Send</button>
+                            </div>
+                            <div id="chatFiles" class="chat-files"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="hrSection" class="section-view hidden">
+                <div class="card">
+                    <h2>People Ops</h2>
+                    <p style="color:var(--subtext); font-size:0.88em;">Attendance and leave for your workspace. Everyone sees their own records; CEOs and managers with leave permission can review the team.</p>
+                    <div class="hr-grid">
+                        <div class="hr-card">
+                            <h3>Attendance</h3>
+                            <div id="hrAttendanceStatus" style="margin-bottom:12px; color:var(--subtext); font-size:0.86em;">Loading...</div>
+                            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                <button type="button" id="hrCheckInBtn" onclick="checkIn()" style="width:auto; padding:8px 14px; font-size:0.82em;">Check in</button>
+                                <button type="button" id="hrCheckOutBtn" onclick="checkOut()" style="width:auto; padding:8px 14px; font-size:0.82em; background:var(--input-bg); border:1px solid var(--border-color); box-shadow:none;">Check out</button>
+                            </div>
+                            <div id="hrTeamToday" style="margin-top:14px;"></div>
+                            <h4 style="margin:18px 0 6px; font-size:0.78em; color:var(--subtext); text-transform:uppercase; letter-spacing:0.06em;">My recent attendance</h4>
+                            <div id="hrHistory" style="max-height:220px; overflow-y:auto;"></div>
+                        </div>
+                        <div class="hr-card">
+                            <h3>Leave</h3>
+                            <div class="settings-block" style="margin-top:0;">
+                                <label class="settings-label">Leave type</label>
+                                <select id="leaveType" style="margin-bottom:10px;">
+                                    <option>Annual leave</option><option>Sick leave</option><option>Personal leave</option><option>Unpaid leave</option><option>Other</option>
+                                </select>
+                                <div style="display:flex; gap:8px;">
+                                    <div style="flex:1;"><label class="settings-label">From</label><input type="date" id="leaveStart"></div>
+                                    <div style="flex:1;"><label class="settings-label">To</label><input type="date" id="leaveEnd"></div>
+                                </div>
+                                <label class="settings-label">Reason / notes</label>
+                                <textarea id="leaveReason" rows="2" maxlength="1000" placeholder="Optional"></textarea>
+                                <button type="button" onclick="submitLeaveRequest()" style="width:auto; padding:8px 14px; font-size:0.82em;">Request leave</button>
+                            </div>
+                            <h4 style="margin:18px 0 6px; font-size:0.78em; color:var(--subtext); text-transform:uppercase; letter-spacing:0.06em;">My requests</h4>
+                            <div id="hrMyLeaves" style="max-height:180px; overflow-y:auto;"></div>
+                            <div id="hrPendingWrap" class="hidden">
+                                <h4 style="margin:18px 0 6px; font-size:0.78em; color:var(--subtext); text-transform:uppercase; letter-spacing:0.06em;">Pending approvals</h4>
+                                <div id="hrPendingLeaves" style="max-height:220px; overflow-y:auto;"></div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -3527,8 +3713,8 @@ HTML_TEMPLATE = r"""
                             <div class="flow-eyebrow">Tasko Flow</div>
                             <h2 style="margin:6px 0 8px;">Power tools for your workspace</h2>
                             <p style="font-size:0.9em; color:var(--subtext); margin:0; max-width:580px;">
-                                Flow unlocks daily routines, employee permissions and team chat.
-                                Tasks, AI proof checks and employee approvals stay free forever.
+                                Flow unlocks daily routines, employee permissions and team channels with DMs and file sharing.
+                                Tasks, AI proof checks, task comments and People Ops stay free.
                             </p>
                         </div>
                         <span id="flowStatusBadge" class="flow-status-badge">Free plan</span>
@@ -3549,7 +3735,7 @@ HTML_TEMPLATE = r"""
                         </div>
                         <div class="flow-feature" data-flow-feature="team_chat">
                             <span class="flow-dot"></span>
-                            <div><b>Team chat</b><div style="font-size:0.82em; color:var(--subtext);">A live workspace channel for the whole team.</div></div>
+                            <div><b>Channels &amp; DMs</b><div style="font-size:0.82em; color:var(--subtext);">Team channels, direct messages, @mentions and shared files.</div></div>
                         </div>
                     </div>
                 </div>
@@ -3889,6 +4075,20 @@ HTML_TEMPLATE = r"""
         </div>
     </div>
 
+    <div id="taskCommentsModal" class="intro-modal hidden" role="dialog" aria-modal="true" aria-labelledby="taskCommentsTitle">
+        <div class="intro-card" style="max-width:600px; text-align:left;">
+            <div class="intro-kicker">Task thread</div>
+            <h2 id="taskCommentsTitle" style="margin-top:8px;">Comments</h2>
+            <div id="taskCommentsList" style="max-height:300px; overflow-y:auto; margin:14px 0;"></div>
+            <div class="settings-block" style="margin-top:0;">
+                <label class="settings-label">Add a comment</label>
+                <textarea id="taskCommentInput" rows="2" maxlength="2000" placeholder="Add context, blockers or a handoff note..."></textarea>
+                <button type="button" id="taskCommentSubmit" onclick="submitTaskComment()" style="width:auto; padding:8px 14px; font-size:0.82em;">Post comment</button>
+                <button type="button" class="intro-skip" onclick="closeTaskComments()" style="width:auto; margin-left:8px;">Close</button>
+            </div>
+        </div>
+    </div>
+
     <script>
         function safeParseJSON(value, fallback) {
             try {
@@ -3937,7 +4137,7 @@ HTML_TEMPLATE = r"""
         }
 
         function flowFeatureLabel(feature) {
-            const labels = { daily_routines: "Set daily routines", employee_permissions: "Employee permissions", team_chat: "Team chat" };
+            const labels = { daily_routines: "Set daily routines", employee_permissions: "Employee permissions", team_chat: "Channels, DMs & file sharing" };
             return labels[feature] || "This feature";
         }
 
@@ -4114,7 +4314,7 @@ HTML_TEMPLATE = r"""
             {
                 icon: "◷",
                 title: "Daily routines and Flow",
-                text: "Routines reset every day. Flow unlocks routines, granular employee permissions and workspace team chat.",
+                text: "Routines reset every day. Flow unlocks routines, granular employee permissions and team channels with file sharing.",
                 points: ["Free covers tasks, approvals and AI proofs", "Flow adds routines, permissions and chat", "Upgrade from the Flow page whenever you need it"]
             },
             {
@@ -4179,9 +4379,9 @@ HTML_TEMPLATE = r"""
             { target: "#navRoutinesConfig", section: "routinesConfigSection", title: "Daily routines",
               text: "Routines are recurring checklists that reset every day. Flow unlocks creating and managing them." },
             { target: "#navChat", section: "chatSection", title: "Team chat",
-              text: "One shared conversation for the workspace, kept beside the work it belongs to. Flow unlocks chat." },
+              text: "Channels, direct messages, @mentions and shared files, kept beside the work they belong to. Flow unlocks chat." },
             { target: "#navFlow", section: "flowSection", title: "Flow plans",
-              text: "Upgrade here when you need routines, granular permissions and team chat. Pricing is based on your actual headcount." },
+              text: "Upgrade here when you need routines, granular permissions and team channels. Pricing is based on your actual headcount." },
             { target: "#notifBell", section: "", title: "Notifications",
               text: "The bell shows new notifications. New activity can also play a short chime — switch it off with Silent mode in Settings." },
             { target: "#navSettings", section: "settingsSection", title: "Settings",
@@ -5024,7 +5224,7 @@ HTML_TEMPLATE = r"""
             if (currentUser && authToken) {
                 checkLoginState();
                 if (!chatPollInterval) {
-                    chatPollInterval = setInterval(loadWorkspaceChat, 5000);
+                    chatPollInterval = setInterval(() => { if (currentChatId) loadWorkspaceChat(); }, 5000);
                 }
             } else if (currentUser && !authToken) {
                 logout();
@@ -5486,6 +5686,8 @@ HTML_TEMPLATE = r"""
             }
             document.querySelectorAll(".nav-item").forEach(el => el.classList.remove("active"));
             if (btnElement) btnElement.classList.add("active");
+            if (sectionId === "chatSection") loadChatChannels();
+            if (sectionId === "hrSection") loadHr();
         };
 
         window.toggleAuth = function(formType) {
@@ -6459,9 +6661,9 @@ HTML_TEMPLATE = r"""
                 loadEmployeesManagement();
             }
             loadDashboardData();
-            loadWorkspaceChat();
+            loadChatChannels();
             if (!chatPollInterval) {
-                chatPollInterval = setInterval(loadWorkspaceChat, 5000);
+                chatPollInterval = setInterval(() => { if (currentChatId) loadWorkspaceChat(); }, 5000);
             }
             restartAutoRefreshInterval();
             handleFlowReturn();
@@ -6728,6 +6930,7 @@ HTML_TEMPLATE = r"""
                         <label><input type="checkbox" id="perm_stances_${key}"> Modify Stances & Roles</label>
                         <label><input type="checkbox" id="perm_assign_${key}" checked> Assign Tasks</label>
                         <label><input type="checkbox" id="perm_logs_${key}" checked> View Activity Logs</label>
+                        <label><input type="checkbox" id="perm_leave_${key}"> Manage Leave &amp; Attendance</label>
                     </div>
                     <button type="button" data-email="${escapeHtml(u.email)}" onclick="window.approveUser(this.dataset.email)" style="width:auto; padding:8px 16px; font-size:0.85em;">Approve Employee</button>
                 </div>`;
@@ -6749,6 +6952,7 @@ HTML_TEMPLATE = r"""
                 if (document.getElementById(`perm_stances_${emailKey}`).checked) permissions.push("modify_stances");
                 if (document.getElementById(`perm_assign_${emailKey}`).checked) permissions.push("assign_tasks");
                 if (document.getElementById(`perm_logs_${emailKey}`).checked) permissions.push("view_logs");
+                if (document.getElementById(`perm_leave_${emailKey}`).checked) permissions.push("manage_leave");
 
                 showLoader("Approving employee...");
                 const res = await apiFetch("/api/admin/approve-user", {
@@ -6801,6 +7005,7 @@ HTML_TEMPLATE = r"""
                             <label><input type="checkbox" id="empPerm_stances_${key}" ${perms.includes("modify_stances") ? "checked" : ""}> Modify Stances &amp; Roles</label>
                             <label><input type="checkbox" id="empPerm_assign_${key}" ${perms.includes("assign_tasks") ? "checked" : ""}> Assign Tasks</label>
                             <label><input type="checkbox" id="empPerm_logs_${key}" ${perms.includes("view_logs") ? "checked" : ""}> View Activity Logs</label>
+                            <label><input type="checkbox" id="empPerm_leave_${key}" ${perms.includes("manage_leave") ? "checked" : ""}> Manage Leave &amp; Attendance</label>
                         </div>
                         <button type="button" data-email="${escapeHtml(e.email)}" onclick="window.saveEmployee('${key}', this.dataset.email)" style="width:auto; padding:8px 16px; font-size:0.85em;">Save changes</button>
                     </div>` : "";
@@ -6849,6 +7054,7 @@ HTML_TEMPLATE = r"""
                 if (document.getElementById(`empPerm_stances_${key}`).checked) permissions.push("modify_stances");
                 if (document.getElementById(`empPerm_assign_${key}`).checked) permissions.push("assign_tasks");
                 if (document.getElementById(`empPerm_logs_${key}`).checked) permissions.push("view_logs");
+                if (document.getElementById(`empPerm_leave_${key}`).checked) permissions.push("manage_leave");
 
                 showLoader("Saving employee changes...");
                 const res = await apiFetch("/api/admin/update-employee", {
@@ -7454,11 +7660,13 @@ HTML_TEMPLATE = r"""
                 const proofButton = t.proof_path
                     ? `<button type="button" onclick="window.viewProof(${t.id})" style="width:auto; padding:6px 14px; font-size:0.85em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none;">View submitted proof</button>`
                     : "";
+                const commentsButton = `<button type="button" onclick="window.openTaskComments(${t.id})" style="width:auto; padding:6px 14px; font-size:0.85em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none;">Comments</button>`;
 
                 const manageHtml = canManage ? `
                     <div style="display:flex; gap:8px; margin-top:12px; flex-wrap:wrap;">
                         <button type="button" onclick="window.toggleTaskEdit(${t.id})" style="width:auto; padding:6px 14px; font-size:0.85em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none;">Edit</button>
                         <button type="button" onclick="window.deleteTask(${t.id})" style="width:auto; padding:6px 14px; font-size:0.85em; background:rgba(220,38,38,0.15); color:#f87171; border:1px solid rgba(220,38,38,0.3); box-shadow:none;">Delete</button>
+                        ${commentsButton}
                         ${proofButton}
                     </div>
                     <div id="taskEdit_${t.id}" class="hidden" style="margin-top:14px; background:var(--card-bg); border:1px solid var(--border-color); border-radius:10px; padding:16px;">
@@ -7474,7 +7682,7 @@ HTML_TEMPLATE = r"""
                         <select id="editPriority_${t.id}">${priorityOptions(t.priority)}</select>
                         <button type="button" onclick="window.saveTaskEdit(${t.id})" style="width:auto; padding:8px 16px; font-size:0.85em;">Save changes</button>
                     </div>
-                ` : (proofButton ? `<div style="margin-top:12px;">${proofButton}</div>` : "");
+                ` : `<div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">${commentsButton}${proofButton}</div>`;
 
                 return `
                     <div class="task-card" style="background:var(--input-bg); padding:20px; margin:14px 0; border-radius:12px; border:1px solid var(--border-color);">
@@ -7605,6 +7813,7 @@ HTML_TEMPLATE = r"""
             const proofButton = t.proof_path
                 ? `<button type="button" onclick="window.viewProof(${t.id})" style="width:100%; margin-top:6px; padding:5px 10px; font-size:0.75em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none;">View proof</button>`
                 : "";
+            const commentsButton = `<button type="button" onclick="window.openTaskComments(${t.id})" style="width:100%; margin-top:6px; padding:5px 10px; font-size:0.75em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none;">Comments</button>`;
             return `
                 <div class="kanban-card" ${canDrag ? `draggable="true" ondragstart="window.dragTaskStart(event, ${t.id})"` : ""}>
                     <div style="font-weight:600; font-size:0.95em; margin-bottom:6px;">${escapeHtml(t.title)}</div>
@@ -7616,6 +7825,7 @@ HTML_TEMPLATE = r"""
                         </div>
                     ` : ""}
                     ${proofButton}
+                    ${commentsButton}
                 </div>
             `;
         }
@@ -7720,47 +7930,255 @@ HTML_TEMPLATE = r"""
         };
 
         let lastChatId = 0;
+        let chatChannels = [];
+        let chatDms = [];
+        let chatMembers = [];
+        let currentChatId = null;
+        let currentChatKind = "channel";
+        let currentChatName = "general";
+        let currentDmPeer = "";
 
-        function chatMessageHtml(m) {
-            return `<div class="chat-message"><strong style="color:var(--accent);">${escapeHtml(m.sender)}:</strong> ${escapeHtml(m.text)} <span style="font-size:0.75em; color:var(--subtext); float:right;">${escapeHtml(m.time)}</span></div>`;
+        function escapeRegExp(value) {
+            return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         }
 
-        async function loadWorkspaceChat() {
-            if (!currentUser || !authToken || document.hidden) return;
+        function chatTextHtml(text) {
+            let out = escapeHtml(text || "");
+            const names = chatMembers.map(m => m.name).filter(Boolean)
+                .sort((a, b) => b.length - a.length);
+            names.forEach(name => {
+                const safe = escapeHtml(name);
+                out = out.replace(new RegExp("@" + escapeRegExp(safe), "gi"),
+                    match => `<span class="chat-mention">${match}</span>`);
+            });
+            return out;
+        }
+
+        function chatMessageHtml(m) {
+            const attachment = m.file
+                ? `<a class="chat-attachment" href="/api/files/${m.file.id}" target="_blank" rel="noopener">📎 ${escapeHtml(m.file.name)} (${(m.file.size / 1024).toFixed(1)} KB)</a>`
+                : "";
+            const mentionStyle = (m.mentioned_me && m.sender !== currentUser.name)
+                ? ' style="border-left:3px solid #a78bfa; padding-left:10px;"' : "";
+            return `<div class="chat-message"${mentionStyle}><strong style="color:var(--accent);">${escapeHtml(m.sender)}:</strong> ${chatTextHtml(m.text)} <span style="font-size:0.75em; color:var(--subtext); float:right;">${escapeHtml(m.time)}</span>${attachment}</div>`;
+        }
+
+        function renderChatChannelList() {
+            const channelsEl = document.getElementById("chatChannels");
+            const dmsEl = document.getElementById("chatDms");
+            if (!channelsEl || !dmsEl) return;
+            channelsEl.innerHTML = chatChannels.map(c =>
+                `<button type="button" class="chat-channel-btn ${currentChatId === c.id ? "active" : ""}" onclick="selectChatChannel(${c.id})"># ${escapeHtml(c.name)}</button>`
+            ).join("") || '<div style="font-size:0.78em;color:var(--subtext);padding:4px 0;">No channels yet</div>';
+            dmsEl.innerHTML = chatDms.map(c =>
+                `<button type="button" class="chat-channel-btn ${currentChatId === c.id ? "active" : ""}" onclick="selectChatChannel(${c.id})">@ ${escapeHtml(c.peer_name || "Direct message")}</button>`
+            ).join("") || '<div style="font-size:0.78em;color:var(--subtext);padding:4px 0;">No DMs yet</div>';
+        }
+
+        async function loadChatChannels() {
+            if (!currentUser || !authToken) return;
             if (!isFlowActive()) {
                 const lockedBox = document.getElementById("chatBox");
                 if (lockedBox) lockedBox.innerHTML = '<i style="color:var(--subtext);">Team chat unlocks with the Flow plan.</i>';
                 return;
             }
             try {
-                const url = lastChatId > 0 ? `/api/chat?after=${lastChatId}` : "/api/chat";
+                const res = await apiFetch("/api/chat/channels");
+                if (!res.ok) return;
+                const data = await res.json();
+                chatChannels = data.channels || [];
+                chatDms = data.dms || [];
+                chatMembers = data.members || [];
+                if (!currentChatId) {
+                    const general = chatChannels.find(c => c.name === "general") || chatChannels[0];
+                    if (general) {
+                        currentChatId = general.id;
+                        currentChatKind = general.kind;
+                        currentChatName = general.name;
+                    }
+                }
+                renderChatChannelList();
+                if (currentChatId) await loadWorkspaceChat(true);
+            } catch (err) { console.log("Channel load failed:", err); }
+        }
+
+        window.selectChatChannel = async function(channelId) {
+            const channel = [...chatChannels, ...chatDms].find(c => c.id === channelId);
+            if (!channel) return;
+            currentChatId = channel.id;
+            currentChatKind = channel.kind;
+            currentChatName = channel.name;
+            currentDmPeer = channel.peer_name || "";
+            lastChatId = 0;
+            renderChatChannelList();
+            const title = document.getElementById("chatChannelTitle");
+            const meta = document.getElementById("chatChannelMeta");
+            const input = document.getElementById("chatInput");
+            if (title) title.textContent = channel.kind === "dm" ? `@ ${channel.peer_name || "Direct message"}` : `# ${channel.name}`;
+            if (meta) meta.textContent = channel.kind === "dm" ? "Direct message" : "Open to the workspace";
+            if (input) input.placeholder = channel.kind === "dm" ? `Message ${channel.peer_name || "direct message"}...` : `Message #${channel.name} — type @ to mention someone`;
+            await loadWorkspaceChat(true);
+            await loadChatFiles();
+        };
+
+        async function loadChatFiles() {
+            if (!currentChatId || !authToken) return;
+            try {
+                const res = await apiFetch(`/api/chat/files?channel_id=${currentChatId}`);
+                if (!res.ok) return;
+                const data = await res.json();
+                const el = document.getElementById("chatFiles");
+                if (!el) return;
+                el.innerHTML = (data.files || []).length === 0
+                    ? '<span style="color:var(--subtext);">No files shared in this channel yet.</span>'
+                    : '<b style="color:var(--subtext);">Shared files</b>' + data.files.map(f =>
+                        `<div style="margin-top:5px;"><a href="/api/files/${f.id}" target="_blank" rel="noopener">📎 ${escapeHtml(f.original_name)}</a> <span style="color:var(--subtext);">· ${escapeHtml(f.uploader_name)} · ${(f.size / 1024).toFixed(1)} KB</span></div>`
+                    ).join("");
+            } catch (err) { console.log("File list failed:", err); }
+        }
+
+        async function loadWorkspaceChat(forceFull = false) {
+            if (!currentUser || !authToken || document.hidden) return;
+            if (!isFlowActive()) {
+                const lockedBox = document.getElementById("chatBox");
+                if (lockedBox) lockedBox.innerHTML = '<i style="color:var(--subtext);">Team chat unlocks with the Flow plan.</i>';
+                return;
+            }
+            if (!currentChatId) return;
+            try {
+                const url = (lastChatId > 0 && !forceFull)
+                    ? `/api/chat?channel_id=${currentChatId}&after=${lastChatId}`
+                    : `/api/chat?channel_id=${currentChatId}`;
                 const res = await apiFetch(url);
                 if (!res.ok) return;
                 const data = await res.json();
-                const newChatFromOther = (data.messages || []).some(m => m.sender !== currentUser.name);
+                const messages = data.messages || [];
+                const newMessages = (lastChatId > 0 && !forceFull) ? messages : [];
+                const newChatFromOther = newMessages.some(m => m.sender !== currentUser.name);
+                const mentionForMe = newMessages.some(m => m.mentioned_me && m.sender !== currentUser.name);
                 if (!chatAudioBaselineReady) chatAudioBaselineReady = true;
                 else if (newChatFromOther) playChime("chat");
+                if (mentionForMe) showToast("You were mentioned in chat.", "info");
                 const box = document.getElementById("chatBox");
                 if (!box) return;
 
-                if (lastChatId > 0) {
-                    if (data.messages.length === 0) return;
+                if (lastChatId > 0 && !forceFull) {
+                    if (messages.length === 0) return;
                     const wasNearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
                     if (box.querySelector("i")) box.innerHTML = "";
-                    box.insertAdjacentHTML("beforeend", data.messages.map(chatMessageHtml).join(""));
+                    box.insertAdjacentHTML("beforeend", messages.map(chatMessageHtml).join(""));
                     if (wasNearBottom) box.scrollTop = box.scrollHeight;
                 } else {
                     const wasNearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-                    box.innerHTML = data.messages.length === 0
+                    box.innerHTML = messages.length === 0
                         ? '<i style="color:var(--subtext);">No messages yet. Say hi!</i>'
-                        : data.messages.map(chatMessageHtml).join("");
+                        : messages.map(chatMessageHtml).join("");
                     if (wasNearBottom) box.scrollTop = box.scrollHeight;
                 }
-                lastChatId = Math.max(lastChatId, data.last_id || 0);
+                lastChatId = Math.max(forceFull ? 0 : lastChatId, data.last_id || 0);
+                if (currentChatKind === "channel") await loadChatFiles();
             } catch (err) {
                 console.log("Chat refresh failed:", err);
             }
         }
+
+        window.refreshChatNow = async function() {
+            lastChatId = 0;
+            await loadWorkspaceChat(true);
+            await loadChatFiles();
+        };
+
+        window.openChannelCreate = async function() {
+            const name = prompt("New channel name (letters, numbers, - or _):");
+            if (!name) return;
+            try {
+                const res = await apiFetch("/api/chat/channels", {
+                    method: "POST", headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({name})
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not create channel.", "error"); return; }
+                await loadChatChannels();
+                if (data.channel_id) selectChatChannel(data.channel_id);
+            } catch (err) { showToast("Network error. Please try again.", "error"); }
+        };
+
+        window.openDmCreate = async function() {
+            const choices = chatMembers.filter(m => m.email !== currentUser.email);
+            if (!choices.length) { showToast("No other approved team members.", "error"); return; }
+            const email = prompt("Start a DM with which member? Enter their email:\n\n" + choices.map(m => `${m.name} — ${m.email}`).join("\n"));
+            if (!email) return;
+            try {
+                const res = await apiFetch("/api/chat/dms", {
+                    method: "POST", headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({email: email.trim()})
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not start DM.", "error"); return; }
+                await loadChatChannels();
+                if (data.channel_id) selectChatChannel(data.channel_id);
+            } catch (err) { showToast("Network error. Please try again.", "error"); }
+        };
+
+        window.uploadChatFile = async function(input) {
+            const file = input.files && input.files[0];
+            if (!file || !currentChatId) return;
+            const form = new FormData();
+            form.append("channel_id", currentChatId);
+            form.append("file", file);
+            try {
+                const res = await apiFetch("/api/chat/files", {method: "POST", body: form});
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    if (handleFlowFailure(res, data)) return;
+                    showToast(data.error || "File could not be uploaded.", "error");
+                    return;
+                }
+                input.value = "";
+                await loadWorkspaceChat(true);
+                await loadChatFiles();
+            } catch (err) { showToast("Network error while uploading.", "error"); }
+        };
+
+        function hideMentionMenu() {
+            const menu = document.getElementById("chatMentionMenu");
+            if (menu) menu.remove();
+        }
+
+        window.updateMentionMenu = function() {
+            const input = document.getElementById("chatInput");
+            if (!input) return;
+            const before = input.value.slice(0, input.selectionStart);
+            const match = before.match(/@([\w .-]*)$/);
+            hideMentionMenu();
+            if (!match) return;
+            const query = match[1].toLowerCase();
+            const matches = chatMembers.filter(m => m.name.toLowerCase().includes(query) || m.email.toLowerCase().includes(query)).slice(0, 8);
+            if (!matches.length) return;
+            const menu = document.createElement("div");
+            menu.id = "chatMentionMenu";
+            menu.className = "mention-menu";
+            const rect = input.getBoundingClientRect();
+            menu.style.left = rect.left + "px";
+            menu.style.top = (rect.bottom + 4) + "px";
+            menu.innerHTML = matches.map(m => `<button type="button" onmousedown="insertMention('${escapeHtml(m.name).replace(/'/g, "\\'")}')">${escapeHtml(m.name)} <span style="color:var(--subtext);">${escapeHtml(m.email)}</span></button>`).join("");
+            document.body.appendChild(menu);
+        };
+
+        window.insertMention = function(name) {
+            const input = document.getElementById("chatInput");
+            if (!input) return;
+            const before = input.value.slice(0, input.selectionStart).replace(/@([\w .-]*)$/, "");
+            const after = input.value.slice(input.selectionStart);
+            input.value = before + "@" + name + " " + after;
+            input.focus();
+            hideMentionMenu();
+        };
+
+        window.handleChatKeydown = function(event) {
+            if (event.key === "Enter") { event.preventDefault(); sendChatMessage(); }
+            if (event.key === "Escape") hideMentionMenu();
+        };
 
         window.sendChatMessage = async function() {
             const input = document.getElementById("chatInput");
@@ -7770,11 +8188,12 @@ HTML_TEMPLATE = r"""
                 showFlowRequired("team_chat");
                 return;
             }
+            if (!currentChatId) { showToast("Choose a channel first.", "error"); return; }
             try {
                 const sendRes = await apiFetch("/api/chat", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ text })
+                    body: JSON.stringify({ text, channel_id: currentChatId })
                 });
                 if (!sendRes.ok) {
                     const sendErr = await sendRes.json().catch(() => ({}));
@@ -7783,13 +8202,170 @@ HTML_TEMPLATE = r"""
                     return;
                 }
                 input.value = "";
-                await loadWorkspaceChat();
+                hideMentionMenu();
+                await loadWorkspaceChat(false);
                 const chatEl = document.getElementById("chatBox");
                 if (chatEl) chatEl.scrollTop = chatEl.scrollHeight;
             } catch (err) {
                 showToast("Network error. Please try again.", "error");
             }
         };
+
+        // ------------------------------------------------------------------
+        // Task comments
+        // ------------------------------------------------------------------
+        let currentCommentTaskId = null;
+
+        window.openTaskComments = async function(taskId) {
+            currentCommentTaskId = taskId;
+            const modal = document.getElementById("taskCommentsModal");
+            document.getElementById("taskCommentsList").innerHTML = '<i style="color:var(--subtext);">Loading comments...</i>';
+            document.getElementById("taskCommentInput").value = "";
+            modal.classList.remove("hidden");
+            modal.setAttribute("aria-hidden", "false");
+            try {
+                const res = await apiFetch(`/api/tasks/${taskId}/comments`);
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not load comments.", "error"); return; }
+                renderTaskComments(data.comments || []);
+            } catch (err) { showToast("Network error while loading comments.", "error"); }
+        };
+
+        function renderTaskComments(comments) {
+            const el = document.getElementById("taskCommentsList");
+            if (!el) return;
+            el.innerHTML = comments.length === 0
+                ? '<i style="color:var(--subtext);">No comments yet. Start the thread.</i>'
+                : comments.map(c => `<div class="comment-item"><div class="meta"><b style="color:var(--accent);">${escapeHtml(c.author_name)}</b> · ${new Date(c.created_at * 1000).toLocaleString()}</div>${escapeHtml(c.body).replace(/\n/g, "<br>")}</div>`).join("");
+        }
+
+        window.closeTaskComments = function() {
+            const modal = document.getElementById("taskCommentsModal");
+            if (modal) { modal.classList.add("hidden"); modal.setAttribute("aria-hidden", "true"); }
+            currentCommentTaskId = null;
+        };
+
+        window.submitTaskComment = async function() {
+            if (!currentCommentTaskId) return;
+            const input = document.getElementById("taskCommentInput");
+            const body = input.value.trim();
+            if (!body) return;
+            try {
+                const res = await apiFetch(`/api/tasks/${currentCommentTaskId}/comments`, {
+                    method: "POST", headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({body})
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not post comment.", "error"); return; }
+                input.value = "";
+                const list = await apiFetch(`/api/tasks/${currentCommentTaskId}/comments`);
+                const loaded = await list.json().catch(() => ({}));
+                renderTaskComments(loaded.comments || []);
+            } catch (err) { showToast("Network error. Please try again.", "error"); }
+        };
+
+        // ------------------------------------------------------------------
+        // HR: attendance and leave
+        // ------------------------------------------------------------------
+        function hrDate(ts) {
+            return ts ? new Date(ts * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "—";
+        }
+
+        function hrStatusPill(status) {
+            const cls = status === "Approved" ? "ok" : status === "Rejected" ? "bad" : "pending";
+            return `<span class="hr-pill ${cls}">${escapeHtml(status)}</span>`;
+        }
+
+        window.loadHr = async function() {
+            if (!currentUser || !authToken) return;
+            try {
+                const res = await apiFetch("/api/hr");
+                if (!res.ok) return;
+                const data = await res.json();
+                const today = data.today_attendance;
+                const statusEl = document.getElementById("hrAttendanceStatus");
+                if (statusEl) {
+                    statusEl.innerHTML = today
+                        ? `Checked in at <b>${hrDate(today.check_in_at)}</b>${today.check_out_at ? ` · checked out at <b>${hrDate(today.check_out_at)}</b>` : ""}`
+                        : "You have not checked in today.";
+                }
+                document.getElementById("hrCheckInBtn").disabled = !!today;
+                document.getElementById("hrCheckOutBtn").disabled = !today || !!today.check_out_at;
+                document.getElementById("hrHistory").innerHTML = (data.history || []).length === 0
+                    ? '<i style="color:var(--subtext);font-size:0.8em;">No attendance yet.</i>'
+                    : data.history.map(a => `<div class="hr-row"><span>${escapeHtml(a.work_date)}</span><span>${hrDate(a.check_in_at)} – ${hrDate(a.check_out_at)}</span></div>`).join("");
+                const pendingWrap = document.getElementById("hrPendingWrap");
+                if (pendingWrap) pendingWrap.classList.toggle("hidden", !data.can_manage);
+                if (data.can_manage) {
+                    document.getElementById("hrTeamToday").innerHTML = (data.team_today || []).length
+                        ? '<h4 style="margin:0 0 6px;font-size:0.78em;color:var(--subtext);text-transform:uppercase;">Team today</h4>' + data.team_today.map(a => `<div class="hr-row"><span>${escapeHtml(a.user_name)}</span><span>${hrDate(a.check_in_at)}${a.check_out_at ? " – " + hrDate(a.check_out_at) : " · in"}</span></div>`).join("")
+                        : "";
+                    document.getElementById("hrPendingLeaves").innerHTML = (data.pending_leaves || []).length === 0
+                        ? '<i style="color:var(--subtext);font-size:0.8em;">No pending leave requests.</i>'
+                        : data.pending_leaves.map(l => `<div class="hr-row" style="flex-direction:column;gap:5px;"><div><b>${escapeHtml(l.user_name)}</b> · ${escapeHtml(l.leave_type)} · ${escapeHtml(l.start_date)} → ${escapeHtml(l.end_date)}</div>${l.reason ? `<div style="color:var(--subtext);">${escapeHtml(l.reason)}</div>` : ""}<div><button type="button" onclick="reviewLeave(${l.id}, 'Approved')" style="width:auto;padding:4px 10px;font-size:0.78em;">Approve</button> <button type="button" onclick="reviewLeave(${l.id}, 'Rejected')" style="width:auto;padding:4px 10px;font-size:0.78em;background:rgba(220,38,38,0.15);border:1px solid rgba(220,38,38,0.3);box-shadow:none;">Reject</button></div></div>`).join("");
+                }
+                document.getElementById("hrMyLeaves").innerHTML = (data.my_leaves || []).length === 0
+                    ? '<i style="color:var(--subtext);font-size:0.8em;">No leave requests yet.</i>'
+                    : data.my_leaves.map(l => `<div class="hr-row"><span>${escapeHtml(l.leave_type)} · ${escapeHtml(l.start_date)} → ${escapeHtml(l.end_date)}</span>${hrStatusPill(l.status)}</div>`).join("");
+            } catch (err) { console.log("HR load failed:", err); }
+        };
+
+        window.checkIn = async function() {
+            try {
+                const res = await apiFetch("/api/hr/attendance/check-in", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not check in.", "error"); return; }
+                showToast("Checked in.", "info");
+                loadHr();
+            } catch (err) { showToast("Network error. Please try again.", "error"); }
+        };
+
+        window.checkOut = async function() {
+            try {
+                const res = await apiFetch("/api/hr/attendance/check-out", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not check out.", "error"); return; }
+                showToast("Checked out.", "info");
+                loadHr();
+            } catch (err) { showToast("Network error. Please try again.", "error"); }
+        };
+
+        window.submitLeaveRequest = async function() {
+            const start = document.getElementById("leaveStart").value;
+            const end = document.getElementById("leaveEnd").value || start;
+            if (!start) { showToast("Choose a start date.", "error"); return; }
+            try {
+                const res = await apiFetch("/api/hr/leave", {
+                    method: "POST", headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({
+                        leave_type: document.getElementById("leaveType").value,
+                        start_date: start, end_date: end, reason: document.getElementById("leaveReason").value
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not request leave.", "error"); return; }
+                document.getElementById("leaveReason").value = "";
+                showToast("Leave request submitted.", "info");
+                loadHr();
+            } catch (err) { showToast("Network error. Please try again.", "error"); }
+        };
+
+        window.reviewLeave = async function(leaveId, status) {
+            try {
+                const res = await apiFetch(`/api/hr/leave/${leaveId}/review`, {
+                    method: "POST", headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({status})
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not update leave.", "error"); return; }
+                showToast(`Leave ${status.toLowerCase()}.`, "info");
+                loadHr();
+            } catch (err) { showToast("Network error. Please try again.", "error"); }
+        };
+
+        document.addEventListener("click", (event) => {
+            if (!event.target.closest("#chatMentionMenu") && event.target.id !== "chatInput") hideMentionMenu();
+        });
     </script>
 </body>
 </html>
@@ -8077,7 +8653,7 @@ def terms_page():
                 "routines, assign work, request AI proof checks and manage employees. Core features (tasks, AI "
                 "proofs and approvals) are free.",
                 "The Tasko Flow plan is an optional paid upgrade that unlocks daily routines, employee permissions "
-                "and team chat for a workspace.",
+                "and team channels with direct messages and file sharing for a workspace.",
             ]),
             ("2. Accounts and workspaces", [
                 "You must provide accurate account information and keep your password confidential. A workspace "
@@ -9653,6 +10229,8 @@ def delete_own_account():
             proofs = [r["proof_path"] for r in conn.execute(
                 "SELECT proof_path FROM tasks WHERE company_id = ? AND proof_path != ''",
                 (company_id,)).fetchall()]
+            uploaded_files = [r["stored_name"] for r in conn.execute(
+                "SELECT stored_name FROM chat_files WHERE company_id = ?", (company_id,)).fetchall()]
             emails = [r["email"] for r in conn.execute(
                 "SELECT email FROM users WHERE company_id = ?", (company_id,)).fetchall()]
             routine_ids = [r["id"] for r in conn.execute(
@@ -9667,13 +10245,18 @@ def delete_own_account():
                 marks = ",".join("?" for _ in routine_ids)
                 conn.execute(f"DELETE FROM daily_logs WHERE routine_id IN ({marks})", routine_ids)
             for table in ("team_members", "teams", "tasks", "routines", "history", "messages",
-                          "proof_fingerprints",
+                          "proof_fingerprints", "chat_mentions", "chat_files", "chat_channel_members",
+                          "chat_channels", "task_comments", "attendance", "leave_requests",
                           "plan_requests", "checkout_sessions", "ai_log", "workspace_plans",
                           "pending_signups", "users"):
                 conn.execute(f"DELETE FROM {table} WHERE company_id = ?", (company_id,))
         else:
             # Remove only personal records. Tasks and workspace history stay for the team.
             conn.execute("DELETE FROM team_members WHERE employee_email = ?", (user["email"],))
+            conn.execute("DELETE FROM chat_channel_members WHERE user_email = ?", (user["email"],))
+            conn.execute("DELETE FROM chat_mentions WHERE mentioned_email = ?", (user["email"],))
+            conn.execute("DELETE FROM attendance WHERE user_email = ?", (user["email"],))
+            conn.execute("DELETE FROM leave_requests WHERE user_email = ?", (user["email"],))
             conn.execute("DELETE FROM notification_reads WHERE user_email = ?", (user["email"],))
             conn.execute("DELETE FROM plan_requests WHERE employee_email = ?", (user["email"],))
             conn.execute("DELETE FROM pending_signups WHERE email = ?", (user["email"],))
@@ -9687,6 +10270,11 @@ def delete_own_account():
         for proof_path in proofs:
             try:
                 os.remove(os.path.join(PROOFS_DIR, os.path.basename(proof_path)))
+            except OSError:
+                pass
+        for stored_name in uploaded_files:
+            try:
+                os.remove(os.path.join(CHAT_UPLOADS_DIR, os.path.basename(stored_name)))
             except OSError:
                 pass
 
@@ -9993,6 +10581,7 @@ def delete_task():
                 os.remove(os.path.join(PROOFS_DIR, os.path.basename(task["proof_path"])))
             except OSError:
                 pass
+        conn.execute("DELETE FROM task_comments WHERE task_id = ? AND company_id = ?", (task_id, company_id))
         conn.execute("DELETE FROM tasks WHERE id = ? AND company_id = ?", (task_id, company_id))
         log_history(conn, company_id, f"Task '{task['title']}' deleted by {user['name']}")
     return jsonify({"success": True})
@@ -10359,6 +10948,218 @@ def get_proof(task_id):
     return send_file(io.BytesIO(image_data), mimetype=mimetype, max_age=0)
 
 
+def ensure_general_channel(conn, company_id):
+    """Every workspace has a #general channel; attach legacy single-room messages to it."""
+    row = conn.execute(
+        "SELECT id FROM chat_channels WHERE company_id = ? AND kind = 'channel' AND name = 'general'",
+        (str(company_id),)
+    ).fetchone()
+    if row:
+        channel_id = row["id"]
+    else:
+        channel_id = conn.execute(
+            "INSERT INTO chat_channels (company_id, name, kind, created_by, created_at) "
+            "VALUES (?, 'general', 'channel', '', ?)",
+            (str(company_id), int(time.time()))
+        ).lastrowid
+    conn.execute(
+        "UPDATE messages SET channel_id = ? WHERE company_id = ? AND channel_id IS NULL",
+        (channel_id, str(company_id))
+    )
+    return channel_id
+
+
+def chat_channel_for_user(conn, channel_id, user):
+    channel = conn.execute(
+        "SELECT * FROM chat_channels WHERE id = ? AND company_id = ?",
+        (channel_id, str(user["company_id"]))
+    ).fetchone()
+    if not channel:
+        return None
+    if channel["kind"] == "dm":
+        member = conn.execute(
+            "SELECT 1 FROM chat_channel_members WHERE channel_id = ? AND user_email = ?",
+            (channel["id"], user["email"])
+        ).fetchone()
+        if not member:
+            return None
+    return channel
+
+
+def find_chat_mentions(conn, company_id, text):
+    users = conn.execute(
+        "SELECT email, name FROM users WHERE company_id = ? AND status = 'Approved'",
+        (str(company_id),)
+    ).fetchall()
+    lowered = text.lower()
+    found = []
+    for u in sorted(users, key=lambda r: len(r["name"] or ""), reverse=True):
+        name = (u["name"] or "").strip().lower()
+        if not name:
+            continue
+        if re.search(r"(?<!\w)@" + re.escape(name) + r"(?!\w)", lowered):
+            found.append(u["email"])
+    return list(dict.fromkeys(found))
+
+
+def chat_messages_payload(conn, rows, user):
+    if not rows:
+        return []
+    ids = [r["id"] for r in rows]
+    marks = ",".join("?" for _ in ids)
+    mention_map = {}
+    for m in conn.execute(
+        f"SELECT message_id, mentioned_email FROM chat_mentions WHERE message_id IN ({marks})", ids
+    ).fetchall():
+        mention_map.setdefault(m["message_id"], []).append(m["mentioned_email"])
+    payload = []
+    for r in rows:
+        mentions = mention_map.get(r["id"], [])
+        payload.append({
+            "id": r["id"],
+            "sender": r["sender"],
+            "text": r["text"],
+            "time": r["time"],
+            "channel_id": r["channel_id"],
+            "file": {
+                "id": r["file_id"], "name": r["file_name"], "size": r["file_size"]
+            } if r["file_id"] else None,
+            "mentions": mentions,
+            "mentioned_me": user["email"] in mentions,
+        })
+    return payload
+
+
+def insert_chat_message(conn, channel_id, user, text, file_id=None):
+    message_id = conn.execute(
+        "INSERT INTO messages (company_id, sender, text, time, channel_id, file_id) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (str(user["company_id"]), user["name"], text, now_local().strftime("%H:%M"),
+         channel_id, file_id)
+    ).lastrowid
+    for email in find_chat_mentions(conn, user["company_id"], text):
+        conn.execute(
+            "INSERT OR IGNORE INTO chat_mentions (message_id, company_id, channel_id, mentioned_email) "
+            "VALUES (?, ?, ?, ?)",
+            (message_id, str(user["company_id"]), channel_id, email)
+        )
+    return message_id
+
+
+def chat_channel_summary(conn, channel, user):
+    peer_name = ""
+    peer_email = ""
+    if channel["kind"] == "dm":
+        peer = conn.execute(
+            "SELECT u.name, u.email FROM chat_channel_members m JOIN users u ON u.email = m.user_email "
+            "WHERE m.channel_id = ? AND m.user_email != ? LIMIT 1",
+            (channel["id"], user["email"])
+        ).fetchone()
+        if peer:
+            peer_name, peer_email = peer["name"], peer["email"]
+    return {
+        "id": channel["id"],
+        "name": channel["name"],
+        "kind": channel["kind"],
+        "peer_name": peer_name,
+        "peer_email": peer_email,
+    }
+
+
+@app.route("/api/chat/channels", methods=["GET", "POST"])
+@require_auth
+@require_flow("team_chat")
+def chat_channels():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    company_id = str(user["company_id"])
+    with get_db() as conn:
+        if request.method == "POST":
+            if is_rate_limited("chat_channel", user["email"], 5, 300):
+                return jsonify({"error": "You're creating channels too quickly."}), 429
+            name = clean_text(get_body().get("name"), 40).lower().replace(" ", "-")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", name or ""):
+                return jsonify({"error": "Channel name must use 2-40 letters, numbers, - or _."}), 400
+            existing = conn.execute(
+                "SELECT 1 FROM chat_channels WHERE company_id = ? AND kind = 'channel' AND name = ?",
+                (company_id, name)
+            ).fetchone()
+            if existing:
+                return jsonify({"error": "A channel with that name already exists."}), 409
+            channel_id = conn.execute(
+                "INSERT INTO chat_channels (company_id, name, kind, created_by, created_at) "
+                "VALUES (?, ?, 'channel', ?, ?)",
+                (company_id, name, user["email"], int(time.time()))
+            ).lastrowid
+            log_history(conn, company_id, f"Chat channel #{name} created by {user['name']}")
+            return jsonify({"success": True, "channel_id": channel_id, "name": name})
+
+        ensure_general_channel(conn, company_id)
+        channels = conn.execute(
+            "SELECT * FROM chat_channels WHERE company_id = ? AND kind = 'channel' ORDER BY name COLLATE NOCASE",
+            (company_id,)
+        ).fetchall()
+        dms = conn.execute(
+            "SELECT c.* FROM chat_channels c JOIN chat_channel_members m "
+            "ON m.channel_id = c.id AND m.user_email = ? "
+            "WHERE c.company_id = ? AND c.kind = 'dm' ORDER BY c.created_at DESC",
+            (user["email"], company_id)
+        ).fetchall()
+        members = [
+            {"email": r["email"], "name": r["name"], "role": r["role"]}
+            for r in conn.execute(
+                "SELECT email, name, role FROM users WHERE company_id = ? AND status = 'Approved' "
+                "ORDER BY name COLLATE NOCASE", (company_id,)
+            ).fetchall()
+        ]
+        return jsonify({
+            "channels": [chat_channel_summary(conn, c, user) for c in channels],
+            "dms": [chat_channel_summary(conn, c, user) for c in dms],
+            "members": members,
+        })
+
+
+@app.route("/api/chat/dms", methods=["POST"])
+@require_auth
+@require_flow("team_chat")
+def create_chat_dm():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    data = get_body()
+    target_email = clean_text(data.get("email"), 254).lower()
+    if not target_email or target_email == user["email"]:
+        return jsonify({"error": "Choose another approved team member."}), 400
+    company_id = str(user["company_id"])
+    with get_db() as conn:
+        target = conn.execute(
+            "SELECT email, name FROM users WHERE email = ? AND company_id = ? AND status = 'Approved'",
+            (target_email, company_id)
+        ).fetchone()
+        if not target:
+            return jsonify({"error": "That person is not an approved member of this workspace."}), 404
+        dm_key = "|".join(sorted([user["email"], target_email]))
+        existing = conn.execute(
+            "SELECT id FROM chat_channels WHERE company_id = ? AND dm_key = ?",
+            (company_id, dm_key)
+        ).fetchone()
+        if existing:
+            return jsonify({"success": True, "channel_id": existing["id"]})
+        channel_id = conn.execute(
+            "INSERT INTO chat_channels (company_id, name, kind, created_by, created_at, dm_key) "
+            "VALUES (?, '', 'dm', ?, ?, ?)",
+            (company_id, user["email"], int(time.time()), dm_key)
+        ).lastrowid
+        conn.executemany(
+            "INSERT OR IGNORE INTO chat_channel_members (channel_id, company_id, user_email, joined_at) "
+            "VALUES (?, ?, ?, ?)",
+            [(channel_id, company_id, user["email"], int(time.time())),
+             (channel_id, company_id, target_email, int(time.time()))]
+        )
+        return jsonify({"success": True, "channel_id": channel_id})
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 @require_auth
 @require_flow("team_chat")
@@ -10369,35 +11170,337 @@ def workspace_chat():
 
     company_id = str(user["company_id"])
     with get_db() as conn:
+        channel_id = parse_int(request.args.get("channel_id"))
         if request.method == "POST":
-            text = clean_text(get_body().get("text"), 1000)
+            body = get_body()
+            channel_id = parse_int(body.get("channel_id")) or channel_id
+            if channel_id is None:
+                channel_id = ensure_general_channel(conn, company_id)
+            channel = chat_channel_for_user(conn, channel_id, user)
+            if not channel:
+                return jsonify({"error": "Channel not found."}), 404
+            text = clean_text(body.get("text"), 1000)
             if not text:
                 return jsonify({"error": "Message text cannot be blank."}), 400
             if is_rate_limited("chat", user["email"], 20, 30):
                 return jsonify({"error": "You're sending messages too fast. Slow down a little."}), 429
-            conn.execute(
-                "INSERT INTO messages (company_id, sender, text, time) VALUES (?, ?, ?, ?)",
-                (company_id, user["name"], text, now_local().strftime("%H:%M"))
-            )
-            return jsonify({"success": True})
+            message_id = insert_chat_message(conn, channel_id, user, text)
+            return jsonify({"success": True, "message_id": message_id, "channel_id": channel_id})
         else:
-            # Newest 200 messages, shown oldest-to-newest. When the client passes ?after=<id>
-            # only newer messages are returned, so polling is cheap.
+            if channel_id is None:
+                channel_id = ensure_general_channel(conn, company_id)
+            channel = chat_channel_for_user(conn, channel_id, user)
+            if not channel:
+                return jsonify({"error": "Channel not found."}), 404
             after_id = parse_int(request.args.get("after"))
             if after_id is not None and after_id >= 0:
-                msgs = [dict(r) for r in conn.execute(
-                    "SELECT id, sender, text, time FROM messages WHERE company_id = ? AND id > ? ORDER BY id ASC LIMIT 200",
-                    (company_id, after_id)
-                ).fetchall()]
+                rows = conn.execute(
+                    "SELECT m.id, m.company_id, m.sender, m.text, m.time, m.channel_id, m.file_id, "
+                    "f.original_name AS file_name, f.size AS file_size "
+                    "FROM messages m LEFT JOIN chat_files f ON f.id = m.file_id "
+                    "WHERE m.company_id = ? AND m.channel_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT 200",
+                    (company_id, channel_id, after_id)
+                ).fetchall()
             else:
-                msgs = [dict(r) for r in conn.execute(
-                    "SELECT id, sender, text, time FROM ("
-                    "  SELECT id, sender, text, time FROM messages WHERE company_id = ? ORDER BY id DESC LIMIT 200"
+                rows = conn.execute(
+                    "SELECT * FROM ("
+                    "  SELECT m.id, m.company_id, m.sender, m.text, m.time, m.channel_id, m.file_id, "
+                    "  f.original_name AS file_name, f.size AS file_size "
+                    "  FROM messages m LEFT JOIN chat_files f ON f.id = m.file_id "
+                    "  WHERE m.company_id = ? AND m.channel_id = ? ORDER BY m.id DESC LIMIT 200"
                     ") ORDER BY id ASC",
-                    (company_id,)
-                ).fetchall()]
+                    (company_id, channel_id)
+                ).fetchall()
+            msgs = chat_messages_payload(conn, rows, user)
             last_id = msgs[-1]["id"] if msgs else (after_id or 0)
-            return jsonify({"messages": msgs, "last_id": last_id})
+            return jsonify({
+                "messages": msgs, "last_id": last_id,
+                "channel": chat_channel_summary(conn, channel, user)
+            })
+
+
+@app.route("/api/chat/files", methods=["GET", "POST"])
+@require_auth
+@require_flow("team_chat")
+def chat_files():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    company_id = str(user["company_id"])
+    with get_db() as conn:
+        channel_id = parse_int(request.args.get("channel_id") or request.form.get("channel_id"))
+        if channel_id is None:
+            channel_id = ensure_general_channel(conn, company_id)
+        channel = chat_channel_for_user(conn, channel_id, user)
+        if not channel:
+            return jsonify({"error": "Channel not found."}), 404
+        if request.method == "GET":
+            rows = conn.execute(
+                "SELECT id, original_name, mime_type, size, uploader_name, created_at "
+                "FROM chat_files WHERE company_id = ? AND channel_id = ? "
+                "ORDER BY id DESC LIMIT 100", (company_id, channel_id)
+            ).fetchall()
+            return jsonify({"files": [dict(r) for r in rows]})
+
+        upload = request.files.get("file")
+        if not upload or not upload.filename:
+            return jsonify({"error": "Choose a file to upload."}), 400
+        if is_rate_limited("chat_file", user["email"], 20, 300):
+            return jsonify({"error": "You're uploading files too quickly."}), 429
+        raw = upload.read(MAX_CHAT_FILE_BYTES + 1)
+        if len(raw) > MAX_CHAT_FILE_BYTES:
+            return jsonify({"error": "File is too large. Maximum size is 10 MB."}), 413
+        if not raw:
+            return jsonify({"error": "The selected file is empty."}), 400
+        original = os.path.basename(upload.filename or "file").strip()[:255] or "file"
+        ext = re.sub(r"[^A-Za-z0-9.]", "", os.path.splitext(original)[1])[:16]
+        stored = f"{company_id}_{secrets.token_hex(10)}{ext}"
+        with open(os.path.join(CHAT_UPLOADS_DIR, stored), "wb") as f:
+            f.write(raw)
+        mime = (upload.mimetype or "application/octet-stream")[:120]
+        file_id = conn.execute(
+            "INSERT INTO chat_files (company_id, channel_id, uploader_email, uploader_name, "
+            "original_name, stored_name, mime_type, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (company_id, channel_id, user["email"], user["name"], original, stored, mime, len(raw), int(time.time()))
+        ).lastrowid
+        message_id = insert_chat_message(conn, channel_id, user, f"Shared a file: {original}", file_id=file_id)
+        return jsonify({"success": True, "file_id": file_id, "message_id": message_id, "channel_id": channel_id})
+
+
+@app.route("/api/files/<int:file_id>", methods=["GET"])
+@require_auth
+def download_chat_file(file_id):
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM chat_files WHERE id = ? AND company_id = ?",
+            (file_id, str(user["company_id"]))
+        ).fetchone()
+        if not row or not chat_channel_for_user(conn, row["channel_id"], user):
+            return jsonify({"error": "File not found."}), 404
+    path = os.path.join(CHAT_UPLOADS_DIR, os.path.basename(row["stored_name"]))
+    if not os.path.exists(path):
+        return jsonify({"error": "File is no longer available."}), 404
+    return send_file(path, mimetype=row["mime_type"] or "application/octet-stream",
+                     as_attachment=True, download_name=row["original_name"])
+
+
+# ---------------------------------------------------------------------------
+# Task comments
+# ---------------------------------------------------------------------------
+def task_for_comment(conn, task_id, user):
+    task = conn.execute(
+        "SELECT * FROM tasks WHERE id = ? AND company_id = ?",
+        (task_id, str(user["company_id"]))
+    ).fetchone()
+    if not task:
+        return None
+    if task["assigned_to"] != user["name"] and not has_permission(user, "assign_tasks"):
+        return None
+    return task
+
+
+@app.route("/api/tasks/<int:task_id>/comments", methods=["GET", "POST"])
+@require_auth
+def task_comments(task_id):
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    company_id = str(user["company_id"])
+    with get_db() as conn:
+        if not task_for_comment(conn, task_id, user):
+            return jsonify({"error": "Task not found."}), 404
+        if request.method == "POST":
+            body = clean_text(get_body().get("body"), 2000)
+            if not body:
+                return jsonify({"error": "Comment cannot be blank."}), 400
+            if is_rate_limited("task_comment", user["email"], 30, 60):
+                return jsonify({"error": "You're commenting too quickly."}), 429
+            conn.execute(
+                "INSERT INTO task_comments (task_id, company_id, author_email, author_name, body, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (task_id, company_id, user["email"], user["name"], body, int(time.time()))
+            )
+            return jsonify({"success": True})
+        rows = conn.execute(
+            "SELECT id, author_email, author_name, body, created_at FROM task_comments "
+            "WHERE task_id = ? AND company_id = ? ORDER BY id ASC", (task_id, company_id)
+        ).fetchall()
+        return jsonify({"comments": [dict(r) for r in rows]})
+
+
+# ---------------------------------------------------------------------------
+# HR: attendance and leave
+# ---------------------------------------------------------------------------
+def can_manage_hr(user):
+    return user["role"] == "CEO" or has_permission(user, "manage_leave") or has_permission(user, "handle_approvals")
+
+
+@app.route("/api/hr", methods=["GET"])
+@require_auth
+def hr_overview():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    company_id = str(user["company_id"])
+    today = now_local().strftime("%Y-%m-%d")
+    with get_db() as conn:
+        today_row = conn.execute(
+            "SELECT * FROM attendance WHERE company_id = ? AND user_email = ? AND work_date = ?",
+            (company_id, user["email"], today)
+        ).fetchone()
+        history = conn.execute(
+            "SELECT * FROM attendance WHERE company_id = ? AND user_email = ? "
+            "ORDER BY work_date DESC LIMIT 30", (company_id, user["email"])
+        ).fetchall()
+        my_leaves = conn.execute(
+            "SELECT * FROM leave_requests WHERE company_id = ? AND user_email = ? "
+            "ORDER BY id DESC LIMIT 30", (company_id, user["email"])
+        ).fetchall()
+        manage = can_manage_hr(user)
+        team_today = []
+        pending_leaves = []
+        if manage:
+            team_today = conn.execute(
+                "SELECT a.* FROM attendance a JOIN users u ON u.email = a.user_email "
+                "WHERE a.company_id = ? AND a.work_date = ? AND u.status = 'Approved' "
+                "ORDER BY u.name COLLATE NOCASE", (company_id, today)
+            ).fetchall()
+            pending_leaves = conn.execute(
+                "SELECT * FROM leave_requests WHERE company_id = ? AND status = 'Pending' AND user_email != ? "
+                "ORDER BY id DESC", (company_id, user["email"])
+            ).fetchall()
+        return jsonify({
+            "today": today,
+            "today_attendance": dict(today_row) if today_row else None,
+            "history": [dict(r) for r in history],
+            "my_leaves": [dict(r) for r in my_leaves],
+            "team_today": [dict(r) for r in team_today],
+            "pending_leaves": [dict(r) for r in pending_leaves],
+            "can_manage": manage,
+        })
+
+
+@app.route("/api/hr/attendance/check-in", methods=["POST"])
+@require_auth
+def attendance_check_in():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    company_id = str(user["company_id"])
+    today = now_local().strftime("%Y-%m-%d")
+    with get_db() as conn:
+        existing = conn.execute(
+            "SELECT id FROM attendance WHERE company_id = ? AND user_email = ? AND work_date = ?",
+            (company_id, user["email"], today)
+        ).fetchone()
+        if existing:
+            return jsonify({"error": "You are already checked in today."}), 409
+        conn.execute(
+            "INSERT INTO attendance (company_id, user_email, user_name, work_date, check_in_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (company_id, user["email"], user["name"], today, int(time.time()))
+        )
+        log_history(conn, company_id, f"{user['name']} checked in at {now_local().strftime('%H:%M')}")
+    return jsonify({"success": True})
+
+
+@app.route("/api/hr/attendance/check-out", methods=["POST"])
+@require_auth
+def attendance_check_out():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    company_id = str(user["company_id"])
+    today = now_local().strftime("%Y-%m-%d")
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id, check_out_at FROM attendance WHERE company_id = ? AND user_email = ? AND work_date = ?",
+            (company_id, user["email"], today)
+        ).fetchone()
+        if not row:
+            return jsonify({"error": "Check in first before checking out."}), 400
+        if row["check_out_at"]:
+            return jsonify({"error": "You already checked out today."}), 409
+        conn.execute("UPDATE attendance SET check_out_at = ? WHERE id = ?", (int(time.time()), row["id"]))
+        log_history(conn, company_id, f"{user['name']} checked out at {now_local().strftime('%H:%M')}")
+    return jsonify({"success": True})
+
+
+@app.route("/api/hr/leave", methods=["POST"])
+@require_auth
+def request_leave():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    data = get_body()
+    leave_type = clean_text(data.get("leave_type"), 40) or "Leave"
+    start = clean_text(data.get("start_date"), 10)
+    end = clean_text(data.get("end_date"), 10) or start
+    reason = clean_text(data.get("reason"), 1000)
+    try:
+        start_date = datetime.date.fromisoformat(start)
+        end_date = datetime.date.fromisoformat(end)
+    except ValueError:
+        return jsonify({"error": "Choose valid start and end dates."}), 400
+    today = now_local().date()
+    if start_date < today:
+        return jsonify({"error": "Leave cannot start in the past."}), 400
+    if end_date < start_date:
+        return jsonify({"error": "End date cannot be before the start date."}), 400
+    if (end_date - start_date).days > 90:
+        return jsonify({"error": "Leave requests can cover at most 90 days."}), 400
+    company_id = str(user["company_id"])
+    with get_db() as conn:
+        if is_rate_limited("leave_request", user["email"], 10, 3600):
+            return jsonify({"error": "You're requesting leave too often."}), 429
+        overlap = conn.execute(
+            "SELECT 1 FROM leave_requests WHERE company_id = ? AND user_email = ? "
+            "AND status IN ('Pending','Approved') AND start_date <= ? AND end_date >= ?",
+            (company_id, user["email"], end, start)
+        ).fetchone()
+        if overlap:
+            return jsonify({"error": "You already have a pending or approved leave request for those dates."}), 409
+        conn.execute(
+            "INSERT INTO leave_requests (company_id, user_email, user_name, leave_type, start_date, end_date, "
+            "reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?)",
+            (company_id, user["email"], user["name"], leave_type, start, end, reason, int(time.time()))
+        )
+        log_history(conn, company_id, f"{user['name']} requested {leave_type} leave ({start} to {end})")
+    return jsonify({"success": True})
+
+
+@app.route("/api/hr/leave/<int:leave_id>/review", methods=["POST"])
+@require_auth
+def review_leave(leave_id):
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    if not can_manage_hr(user):
+        return jsonify({"error": "You don't have permission to review leave."}), 403
+    status = str(get_body().get("status") or "").strip().capitalize()
+    if status not in ("Approved", "Rejected"):
+        return jsonify({"error": "Status must be Approved or Rejected."}), 400
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM leave_requests WHERE id = ? AND company_id = ?",
+            (leave_id, str(user["company_id"]))
+        ).fetchone()
+        if not row:
+            return jsonify({"error": "Leave request not found."}), 404
+        if row["user_email"] == user["email"]:
+            return jsonify({"error": "You cannot review your own leave request."}), 400
+        if row["status"] != "Pending":
+            return jsonify({"error": "This leave request was already reviewed."}), 409
+        conn.execute(
+            "UPDATE leave_requests SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?",
+            (status, user["email"], int(time.time()), leave_id)
+        )
+        log_history(conn, user["company_id"],
+                    f"{user['name']} {status.lower()} {row['user_name']}'s leave request")
+    return jsonify({"success": True})
 
 
 # ---------------------------------------------------------------------------
