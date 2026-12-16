@@ -118,7 +118,7 @@ if (len(ADMIN_DEVICE_SECRET) >= 2
 ADMIN_COOKIE_NAME = "tasko_admin_device"
 SESSION_COOKIE_NAME = "tasko_session"
 SESSION_COOKIE_MAX_AGE = 7 * 24 * 60 * 60
-ADMIN_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
+ADMIN_COOKIE_MAX_AGE = 7 * 24 * 60 * 60
 # Signed with SECRET_KEY, so rotating SECRET_KEY invalidates every admin PC.
 _admin_device_serializer = URLSafeTimedSerializer(SECRET_KEY, salt="tasko-admin-device-v1")
 print("Admin console: ENABLED" if ADMIN_DEVICE_SECRET

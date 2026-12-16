@@ -132,7 +132,7 @@ https://<your-domain>/admin/unlock
 Paste `<ADMIN_DEVICE_SECRET>` into the form and submit. The secret is accepted only in a POST body, so it never appears in a URL or server access log.
 ```
 
-This sets a signed, HttpOnly, SameSite=Strict cookie for 365 days (Secure on HTTPS).
+This sets a signed, HttpOnly, SameSite=Strict cookie for 7 days (Secure on HTTPS).
 `/admin/analytics` shows online/total users, CEO vs Employee percentages, paid PayU
 transactions, active Flow workspaces and INR revenue; `/admin/flow` grants or extends
 Flow for one workspace by Workspace ID for 30 days (manual admin grant, no PayU payment);
