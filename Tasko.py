@@ -2530,8 +2530,8 @@ HTML_TEMPLATE = r"""
             100% { opacity: 1; transform: scale(1) translateY(0); }
         }
         @keyframes modalPop {
-            from { opacity: 0; transform: translateY(14px) scale(0.96); }
-            to { opacity: 1; transform: translateY(0) scale(1); }
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
         }
         @keyframes rippleAnim {
             from { transform: scale(0); opacity: 0.45; }
@@ -3077,17 +3077,16 @@ HTML_TEMPLATE = r"""
         }
 
         @keyframes toastIn3D {
-            from { opacity: 0; transform: translateY(20px) rotateX(-14deg) scale(0.95); }
-            to { opacity: 1; transform: translateY(0) rotateX(0) scale(1); }
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
         }
-        .toast { animation: toastIn3D 0.42s var(--ease-spring) forwards; transform-style: preserve-3d; }
+        .toast { animation: toastIn3D 0.3s cubic-bezier(0.22, 0.61, 0.36, 1) forwards; }
 
         .notif-drawer {
-            transform: perspective(1200px) translateX(102%) rotateY(-7deg);
-            transform-origin: right center;
-            transition: transform 0.38s var(--ease-out-expo), box-shadow 0.3s;
+            transform: translateX(102%);
+            transition: transform 0.32s cubic-bezier(0.22, 0.61, 0.36, 1), box-shadow 0.3s;
         }
-        .notif-drawer.active { transform: perspective(1200px) translateX(0) rotateY(0); }
+        .notif-drawer.active { transform: translateX(0); }
 
         @keyframes confettiFall {
             0% { opacity: 1; transform: translate3d(0, -10vh, 0) rotate(0deg); }
@@ -3113,7 +3112,7 @@ HTML_TEMPLATE = r"""
             box-shadow: 0 30px 90px -30px rgba(0, 0, 0, 0.95);
             animation: introRise 0.4s var(--ease-out-expo) backwards;
         }
-        @keyframes introRise { from { opacity: 0; transform: translateY(16px) scale(0.98); } }
+        @keyframes introRise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
         .intro-kicker { color: #8d97f7; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
         .intro-icon { font-size: 2rem; margin: 14px 0 8px; color: #9ba5ff; }
         .intro-card h2 { margin: 0 0 8px; font-size: 1.35rem; letter-spacing: -0.02em; }
@@ -3253,16 +3252,27 @@ HTML_TEMPLATE = r"""
         .theme-anim *, .theme-anim *::before, .theme-anim *::after {
             transition: background-color 0.32s ease, border-color 0.32s ease, color 0.26s ease, box-shadow 0.32s ease !important;
         }
-        /* Calm section switching: a short opacity fade only — no snapshots, slides or transforms. */
+        /* Calm section switching: a gentle rise + fade, with no snapshots or scale. */
         .section-view { animation: none !important; }
-        .section-view:not(.hidden) { animation: calmSectionFade 0.16s ease-out !important; }
-        @keyframes calmSectionFade { from { opacity: 0.74; } to { opacity: 1; } }
+        .section-view:not(.hidden) { animation: calmSectionIn 0.26s cubic-bezier(0.22, 0.61, 0.36, 1) !important; }
+        @keyframes calmSectionIn {
+            from { opacity: 0; transform: translateY(6px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
         .section-view > .card,
         .section-view .task-card,
         .section-view .kanban-card,
         .section-view .kanban-col,
         .section-view .flow-tier,
         .section-view .notif-item { animation: none !important; }
+        /* Messages land softly instead of popping. */
+        .chat-message { animation: calmMessageIn 0.22s cubic-bezier(0.22, 0.61, 0.36, 1) backwards !important; }
+        @keyframes calmMessageIn {
+            from { opacity: 0; transform: translateY(4px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .settings-pane.active { animation: settingsPaneIn 0.26s cubic-bezier(0.22, 0.61, 0.36, 1) backwards; }
+        @keyframes settingsPaneIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 
         html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after {
             animation-duration: 0.001ms !important;
@@ -8106,6 +8116,13 @@ HTML_TEMPLATE = r"""
             if (meta) meta.textContent = channel.kind === "dm" ? "Direct message" : "Open to the workspace";
             if (input) input.placeholder = channel.kind === "dm" ? `Message ${channel.peer_name || "direct message"}...` : `Message #${channel.name} — type @ to mention someone`;
             await loadWorkspaceChat(true);
+            const box = document.getElementById("chatBox");
+            if (box && box.animate && !motionIsReduced()) {
+                box.animate([
+                    { opacity: 0.55, transform: "translateY(4px)" },
+                    { opacity: 1, transform: "translateY(0)" }
+                ], { duration: 210, easing: "cubic-bezier(0.22, 0.61, 0.36, 1)" });
+            }
             await loadChatFiles();
         };
 
