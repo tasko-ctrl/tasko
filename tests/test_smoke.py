@@ -1660,6 +1660,15 @@ def test_legal_pages_are_public(client):
         page = client.get(path)
         assert page.status_code == 200, path
         assert needle in page.get_data(as_text=True), path
+    terms = client.get("/terms").get_data(as_text=True)
+    for marker in ("SSTLLP", "Haryana, India", "Flow people limit",
+                   "task comments", "channels, direct messages"):
+        assert marker in terms, marker
+    privacy = client.get("/privacy").get_data(as_text=True)
+    for marker in ("SSTLLP", "Haryana, India", "chat channels", "leave records",
+                   "Brevo", "Twilio", "HttpOnly", "service worker"):
+        assert marker in privacy, marker
+    assert "Operated by SSTLLP, Haryana, India." in client.get("/").get_data(as_text=True)
 
 
 def test_flow_uses_payu_and_keeps_secrets_out_of_source(client):

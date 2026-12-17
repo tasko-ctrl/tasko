@@ -8689,8 +8689,10 @@ def index():
 # ---------------------------------------------------------------------------
 # Legal pages (PayU's live onboarding expects terms, privacy and refund pages)
 # ---------------------------------------------------------------------------
-LEGAL_UPDATED = "1 December 2026"
+LEGAL_UPDATED = "17 December 2026"
 LEGAL_CONTACT_EMAIL = "taskofeedback@gmail.com"
+LEGAL_OPERATOR = "SSTLLP"
+LEGAL_LOCATION = "Haryana, India"
 
 
 def render_legal_document(title, intro, sections):
@@ -8736,6 +8738,7 @@ def render_legal_document(title, intro, sections):
             <p>Questions about this page: <a href="mailto:{LEGAL_CONTACT_EMAIL}">{LEGAL_CONTACT_EMAIL}</a>.</p>
         </div>
         <footer>
+            <div style="margin-bottom:8px;">Operated by {LEGAL_OPERATOR}, {LEGAL_LOCATION}.</div>
             <a href="/terms">Terms of Service</a>
             <a href="/privacy">Privacy Policy</a>
             <a href="/refund">Refunds &amp; Cancellations</a>
@@ -8750,49 +8753,108 @@ def render_legal_document(title, intro, sections):
 def terms_page():
     return render_legal_document(
         "Terms of Service",
-        "These terms govern your use of Tasko Workspace, including the optional Tasko Flow plan. "
-        "By creating a workspace or using the service you agree to them.",
+        f"These terms govern your use of Tasko Workspace, including the optional Tasko Flow plan. "
+        f"Tasko Workspace is operated by {LEGAL_OPERATOR}, {LEGAL_LOCATION}. By creating a workspace, "
+        "joining one, or using the service, you agree to these terms.",
         [
             ("1. The service", [
-                "Tasko Workspace is a team task-management application. Workspaces can create tasks, set daily "
-                "routines, assign work, request AI proof checks and manage employees. Core features (tasks, AI "
-                "proofs and approvals) are free.",
-                "The Tasko Flow plan is an optional paid upgrade that unlocks daily routines, employee permissions "
-                "and team channels with direct messages and file sharing for a workspace.",
+                "Tasko Workspace is a team work-management application. Workspaces can create tasks, set daily "
+                "routines, assign work, request AI proof checks, manage employees, use workspace chat with "
+                "channels, direct messages, @mentions and file sharing, comment on tasks, and manage attendance "
+                "and leave through People Ops.",
+                "Core features (tasks, AI proofs and approvals) are free. The Tasko Flow plan is an optional paid "
+                "upgrade that unlocks daily routines, granular employee permissions, and team channels, direct "
+                "messages and file sharing for a workspace.",
+                "Tasko is a business tool and is not intended for children under 18.",
             ]),
             ("2. Accounts and workspaces", [
-                "You must provide accurate account information and keep your password confidential. A workspace "
-                "CEO is responsible for the people they approve and for the content their team uploads.",
-                "Do not use Tasko for unlawful, abusive or infringing activity, to store malware, or to attempt to "
-                "access another workspace's data.",
+                "You must provide accurate account information and keep your password confidential. You are "
+                "responsible for activity under your account and for keeping your Workspace ID private.",
+                "A workspace CEO or administrator is responsible for the people they approve, the permissions they "
+                "grant, the people limit they set, and the content their team uploads or shares. Employees must "
+                "follow their workspace's rules and these terms.",
+                "Tell us promptly at taskofeedback@gmail.com if you believe an account or workspace has been "
+                "compromised.",
             ]),
-            ("3. Pricing and billing", [
-                "Flow is sold as a 30-day period and must be renewed manually; Tasko does not store card details "
+            ("3. Acceptable use", [
+                "Do not use Tasko for unlawful, abusive, harassing, deceptive or infringing activity; to upload "
+                "malware; to store or share content you do not have the right to share; to submit fake or stolen "
+                "proof; or to attempt to access another workspace's data.",
+                "Do not bypass workspace permissions, people limits, Flow seat limits, rate limits or AI quotas; "
+                "do not scrape the service or interfere with its operation. We may remove content, suspend access "
+                "or report unlawful activity where appropriate.",
+            ]),
+            ("4. Your content and AI proof checks", [
+                "You keep ownership of the tasks, comments, messages, files, proof images and other content you "
+                "upload to your workspace. You give us a limited licence to host, process, transmit, back up and "
+                "display that content only to provide and secure the service.",
+                "You are responsible for having the rights and consents needed to upload content, including "
+                "photos of employees, workplaces, customers or documents.",
+                "Proof images and the relevant task title and instructions are sent to Google's Gemini API for "
+                "verification. AI results are decision support and can be wrong; a workspace owner should review "
+                "failed or uncertain results. Do not use Tasko as the only basis for employment, legal, safety "
+                "or financial decisions.",
+                "Proof images are deleted after the configured retention period. Shared files, messages and task "
+                "comments remain until they are deleted or the workspace is deleted, subject to backup retention.",
+            ]),
+            ("5. Pricing and billing", [
+                "Flow is sold as a 30-day period and must be renewed manually. Tasko does not store card details "
                 "or charge you automatically. Prices are in Indian rupees (INR) and are shown on the Flow page "
                 "before you pay.",
                 "Per-user billing is &#8377;149 per person per month, including the CEO, for workspaces with up to "
                 "50 people. Whole-company billing is &#8377;7,999 per month for workspaces with 51-100 people. "
                 "Workspaces with more than 100 people are set up with our team.",
-                "The number of people you pay for is separate from the workspace's people limit, "
-                "which the CEO can set in Settings.",
+                "For a per-user Flow plan, the number of seats purchased is the workspace's Flow people limit. "
+                "Raising that limit requires buying enough seats for the new total, or moving to the appropriate "
+                "company plan. A company Flow plan covers up to 100 people. A workspace can still be free and "
+                "choose a larger people limit, but Flow will not be treated as active beyond the paid tier.",
                 "Payments are processed by PayU India. By paying you also agree to PayU's terms. Tasko activates "
-                "Flow only after PayU confirms a successful payment of the amount calculated on our server.",
+                "Flow only after PayU confirms a successful payment of the amount calculated on our server. "
+                "Manually granted Flow periods are promotional or administrative grants and do not create a "
+                "payment obligation beyond what is stated when granted.",
             ]),
-            ("4. Renewal, expiry and changes", [
+            ("6. Renewal, expiry and changes", [
                 "A renewal paid before the current period ends adds 30 days to the existing expiry date. When Flow "
-                "expires, the workspace returns to the free plan and the Flow-only tools are locked; your data is "
-                "kept.",
-                "If you increase your workspace people limit beyond the band you paid for, the app asks you to buy "
-                "the matching Flow plan before the change is applied.",
+                "expires, the workspace returns to the free plan and Flow-only tools are locked; workspace data "
+                "is kept.",
+                "If you increase your workspace people limit beyond the Flow seats or tier you paid for, the app "
+                "asks you to buy the matching Flow capacity before the change is applied. A current paid Flow "
+                "plan does not authorise growth beyond its purchased capacity.",
+                "Refunds and cancellations are handled under our Refunds & Cancellations policy.",
             ]),
-            ("5. Availability and liability", [
-                "We work to keep Tasko available but the service is provided \"as is\". To the extent permitted by "
-                "law, Tasko is not liable for indirect or consequential loss, and our total liability for a paid "
-                "period is limited to the amount you paid for that period.",
-                "We may change features or these terms. Material changes will be announced in the app before they "
-                "take effect.",
+            ("7. Third-party services", [
+                "Tasko relies on service providers including Railway (hosting and storage), PayU India "
+                "(payments), Google Gemini (AI proof checks), and email/SMS providers for verification and "
+                "notifications. Their services are subject to their own terms and availability.",
+                "Tasko is not responsible for outages or acts of third-party providers, though we work to keep the "
+                "service available and secure.",
             ]),
-            ("6. Contact", [
+            ("8. Availability, changes and termination", [
+                "We work to keep Tasko available but the service is provided \"as is\" and \"as available\", "
+                "without a guaranteed uptime or service level.",
+                "We may change, suspend or discontinue features, and may suspend accounts that violate these "
+                "terms or create a security or abuse risk. Material changes to these terms will be announced in "
+                "the app before they take effect where practicable.",
+                "A CEO can delete a workspace and its data from Settings. An individual can delete their account; "
+                "workspace records, comments and messages may remain for the team's history. Backup copies may "
+                "remain for a limited period before rotation.",
+            ]),
+            ("9. Liability", [
+                "To the extent permitted by law, Tasko is not liable for indirect, incidental, special or "
+                "consequential loss, loss of profits, or loss of data. Our total liability for a paid period is "
+                "limited to the amount you paid for that period.",
+                "Nothing in these terms excludes rights that cannot be excluded under applicable consumer or "
+                "data-protection law, including rights you may have where you live.",
+            ]),
+            ("10. Governing law and disputes", [
+                "These terms are governed by the laws of India. Subject to any mandatory rights available to you "
+                "where you live, the courts located in Haryana, India, have jurisdiction over disputes.",
+                "Before starting proceedings, please contact us at taskofeedback@gmail.com so we can try to "
+                "resolve the issue.",
+            ]),
+            ("11. Changes and contact", [
+                "We may update these terms. The \"Last updated\" date on this page shows the latest revision. "
+                "Material changes will be communicated in the app or by email where appropriate.",
                 f"Questions about these terms: {LEGAL_CONTACT_EMAIL}.",
             ]),
         ],
@@ -8803,45 +8865,108 @@ def terms_page():
 def privacy_page():
     return render_legal_document(
         "Privacy Policy",
-        "This policy explains what Tasko Workspace collects, why, and the choices you have. "
-        "We keep the data needed to run your workspace and do not sell it.",
+        f"Tasko Workspace is operated by {LEGAL_OPERATOR}, {LEGAL_LOCATION}. This policy explains what "
+        "we collect, why, who we share it with, and the choices you have. We keep the data needed to run "
+        "your workspace and do not sell it.",
         [
-            ("1. Data we collect", [
-                "Account data: name, e-mail address, role, workspace name and, if you verify it, phone number. "
-                "Passwords are stored only as one-way hashes.",
-                "Workspace content: tasks, routines, messages, activity history, team lists, and proof photos or "
-                "videos that employees upload for AI verification.",
-                "Payment data: when you buy Flow, PayU processes the payment. Tasko stores the order reference, "
-                "amount, status and PayU's transaction id. We never receive or store your card number, UPI PIN or "
-                "bank credentials.",
+            ("1. Who we are and scope", [
+                f"Tasko Workspace is operated by {LEGAL_OPERATOR}, {LEGAL_LOCATION}. We are the controller "
+                "for account, billing, security and service-usage data. For workspace content, the workspace "
+                "owner controls the workspace and is generally the controller; we process that content to "
+                "provide the service to the workspace.",
+                "This policy applies to the Tasko website, app, installed PWA and related services. It does not "
+                "apply to third-party sites or to a workspace's own internal rules.",
             ]),
-            ("2. Why we use it", [
-                "To run your workspace, verify task proofs, provide the people-limit and billing features, keep an "
-                "audit trail, send verification and security e-mails, and respond to support requests.",
-                "Proof photos are sent to Google's Gemini API only to check whether a task was completed. They are "
-                "not used to train models by Tasko, and old proofs are deleted according to the retention setting.",
+            ("2. Data we collect", [
+                "Account and workspace data: name, email address, password hash, role, stance, permissions, "
+                "workspace name and Workspace ID, approval status, profile picture, optional phone number, and "
+                "last-seen/security information.",
+                "Workspace content: tasks and their instructions, deadlines, priorities, proof images, AI verdicts "
+                "and comments, daily routines and completion logs, teams, activity history, chat channels, direct "
+                "messages, @mentions, task comments, shared chat files, and attendance and leave records "
+                "(including check-in/out times, leave dates, type, reason and approval status).",
+                "Payment data: when you buy Flow, PayU processes the payment. We store the order reference, "
+                "amount, currency, status, PayU transaction ID and related payment metadata. We never receive or "
+                "store your card number, UPI PIN or bank credentials.",
+                "Technical and security data: IP address and request metadata used for rate limiting, abuse "
+                "prevention, login/session security and troubleshooting; browser/device information needed to "
+                "serve the app.",
+                "Proof images and task text are sent to Google's Gemini API to check whether a task was completed. "
+                "Tasko does not use proof images to train its own models. Google's handling is governed by "
+                "Google's API terms.",
             ]),
-            ("3. Sharing", [
-                "We share data only with service providers needed to run Tasko: Railway (hosting and persistent "
-                "storage), PayU India (payments), and Google Gemini (AI proof checks). We may disclose data if the "
-                "law requires it.",
-                "We do not sell personal data and we do not use workspace content for advertising.",
+            ("3. How we use data and legal bases", [
+                "We use data to provide and secure the workspace, verify proofs, deliver notifications, manage "
+                "billing and Flow access, enforce seat and people limits, keep an audit trail, prevent abuse, "
+                "respond to support requests, and meet legal obligations.",
+                "Depending on your location, we rely on performance of a contract, our legitimate interests in "
+                "operating and securing the service, your consent (for example, optional phone verification), "
+                "and legal obligations.",
             ]),
-            ("4. Storage and security", [
-                "Workspace data is stored in a SQLite database on a persistent volume. Traffic is served over "
-                "HTTPS. Access inside a workspace is controlled by the CEO and by per-employee permissions.",
-                "No system is perfectly secure. If you believe your account is compromised, change your password "
-                "and contact us.",
+            ("4. Sharing and service providers", [
+                "We share data only with providers needed to run Tasko: Railway (hosting, database and persistent "
+                "storage), PayU India (payments), Google Gemini (AI proof checks), and our email/SMS providers "
+                "(including Brevo/SMTP and Twilio, when those features are enabled).",
+                "A workspace's CEO and authorised managers can see workspace data according to the permissions "
+                "configured by that workspace. We may disclose data if the law requires it, to protect rights or "
+                "safety, or as part of a reorganisation or sale subject to appropriate safeguards.",
+                "We do not sell personal data and we do not use workspace content for advertising or targeted "
+                "marketing.",
             ]),
-            ("5. Retention and your rights", [
+            ("5. International data transfers", [
+                "Tasko serves customers globally. Your data may be processed in India and in other countries "
+                "where our service providers operate, including the United States. Where required by law, we use "
+                "appropriate safeguards for such transfers.",
+            ]),
+            ("6. Storage, retention and deletion", [
                 "We keep workspace data while the workspace is active and for a reasonable period afterwards for "
-                "backups and legal obligations. Proof images are deleted after the configured retention period.",
-                "You can request a copy, correction or deletion of your personal data by e-mailing "
-                f"{LEGAL_CONTACT_EMAIL} from the address on your account. We respond within a reasonable time.",
+                "backups, dispute resolution and legal obligations. Proof images are deleted after the configured "
+                "retention period (90 days by default).",
+                "Chat messages, shared files, task comments and People Ops records remain until they are deleted, "
+                "or until the workspace or relevant account is deleted. Local rolling backups are kept for a "
+                "limited period, and offsite backups may be retained if configured.",
+                "You can request a copy, correction or deletion of your personal data by emailing "
+                f"{LEGAL_CONTACT_EMAIL} from the address on your account. An individual can delete their account "
+                "in Settings; a workspace CEO can delete the entire workspace. Workspace history may remain "
+                "attributed to a deleted user where needed for the team's records.",
             ]),
-            ("6. Cookies and local storage", [
-                "Tasko uses your browser's local storage for your sign-in token, theme and refresh preference. "
-                "We do not use third-party advertising cookies.",
+            ("7. Security", [
+                "We protect data with one-way password hashing, HTTPS, HttpOnly and Secure cookies where "
+                "available, SameSite cookie settings, workspace-level access checks, permission controls, rate "
+                "limits and a device-locked admin console. We do not guarantee that any system is perfectly "
+                "secure.",
+                "If you believe your account or workspace has been compromised, change your password, sign out "
+                "all devices and contact us at taskofeedback@gmail.com.",
+            ]),
+            ("8. Cookies, local storage and the installed app", [
+                "Tasko uses an HttpOnly session cookie to keep you signed in. An admin device cookie is used only "
+                "on a browser you explicitly unlock for the admin console, and it expires after 7 days.",
+                "Your browser's local storage stores display/settings preferences and a cached profile for the "
+                "interface; it does not store your login token. The installable PWA uses a service worker to "
+                "cache the app shell and an offline page. We do not use third-party advertising cookies.",
+                "You can clear cookies, local storage and site data through your browser; this may sign you out "
+                "or reset your preferences.",
+            ]),
+            ("9. Your rights", [
+                "Depending on where you live, you may have rights to access, correct, delete, restrict or object "
+                "to processing, request portability, withdraw consent and complain to a regulator. This includes "
+                "rights under India's Digital Personal Data Protection Act, the EU/UK GDPR where applicable, and "
+                "applicable US state privacy laws such as the CCPA/CPRA.",
+                "We do not sell or share personal data for cross-context behavioural advertising. We will not "
+                "discriminate against you for exercising your rights. We may need to verify your identity before "
+                "acting on a request.",
+                "For workspace content, the workspace owner may be the first point of contact. You can contact "
+                f"us at {LEGAL_CONTACT_EMAIL} and we will direct the request appropriately.",
+            ]),
+            ("10. Children", [
+                "Tasko is a business productivity service and is not intended for children under 18. We do not "
+                "knowingly collect personal data from children. Contact us if you believe a child has provided "
+                "data.",
+            ]),
+            ("11. Changes and contact", [
+                "We may update this policy. The \"Last updated\" date shows the latest revision, and we will "
+                "communicate material changes in the app or by email where appropriate.",
+                f"Privacy questions and data requests: {LEGAL_CONTACT_EMAIL}.",
             ]),
         ],
     )
@@ -8851,13 +8976,16 @@ def privacy_page():
 def refund_page():
     return render_legal_document(
         "Refunds &amp; Cancellations",
-        "This policy covers the optional Tasko Flow plan. Flow is a digital subscription that is "
-        "activated immediately after PayU confirms your payment.",
+        f"This policy covers the optional Tasko Flow plan, operated by {LEGAL_OPERATOR}, {LEGAL_LOCATION}. "
+        "Flow is a digital subscription that is activated immediately after PayU confirms your payment.",
         [
             ("1. Before you pay", [
                 "The Flow page shows the exact monthly amount (in INR) and the people limit for your selection "
                 "before you are sent to PayU. Flow does not renew automatically, so there is no recurring charge "
                 "to cancel.",
+                "For a per-user plan, the selected seats are the Flow people limit. You cannot raise that limit "
+                "beyond the seats you paid for without purchasing more seats or moving to the matching company "
+                "plan.",
             ]),
             ("2. Cancelling a payment", [
                 "If you close the PayU page or the payment fails, no Flow plan is activated. A checkout that is "
