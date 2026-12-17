@@ -205,7 +205,7 @@ def test_landing_and_app_pages(client):
     assert "*, *::before, *::after { box-sizing: border-box; }" in app_page
     for marker in ('id="dashboardStats"', 'id="dashboardRecent"', "renderDashboardStats",
                    "permissionSummary", "createTaskBusy", "proofBusyTasks",
-                   "Needs review"):
+                   "Needs review", 'id="launchScreen"', "launch-done", "Opening your workspace"):
         assert marker in app_page, marker
     demo = client.get("/demo")
     assert demo.status_code == 200

@@ -3235,6 +3235,41 @@ HTML_TEMPLATE = r"""
         .dash-recent-item:last-child { border-bottom: 0; }
         .dash-recent-item span { color: var(--subtext); white-space: nowrap; }
 
+        /* --- Native-app style launch screen --- */
+        #launchScreen {
+            position: fixed; inset: 0; z-index: 200000; display: flex; align-items: center; justify-content: center;
+            background:
+                radial-gradient(circle at 50% 38%, rgba(94,106,210,0.18), transparent 42%),
+                radial-gradient(circle at 70% 80%, rgba(52,211,153,0.07), transparent 38%),
+                #05070c;
+            color: #f4f6fb; opacity: 1; visibility: visible;
+            transition: opacity 0.55s cubic-bezier(0.22, 0.61, 0.36, 1), visibility 0.55s cubic-bezier(0.22, 0.61, 0.36, 1);
+        }
+        #launchScreen.launch-done { opacity: 0; visibility: hidden; pointer-events: none; }
+        #launchScreen::before {
+            content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0.28;
+            background-image: linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px),
+                              linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px);
+            background-size: 46px 46px;
+            mask-image: radial-gradient(circle at center, black, transparent 74%);
+            -webkit-mask-image: radial-gradient(circle at center, black, transparent 74%);
+        }
+        .launch-content { position: relative; z-index: 1; width: min(380px, 82vw); text-align: center; animation: launchRise 0.7s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+        .launch-mark {
+            width: 84px; height: 84px; margin: 0 auto 20px; border-radius: 23px; display: flex; align-items: center; justify-content: center;
+            background: linear-gradient(145deg, #6b76e8, #4f58bc); border: 1px solid rgba(255,255,255,0.16);
+            box-shadow: 0 18px 46px -12px rgba(94,106,210,0.65), inset 0 1px 0 rgba(255,255,255,0.22);
+        }
+        .launch-mark svg { width: 46px; height: 46px; }
+        .launch-title { margin: 0; font-size: 2rem; line-height: 1.1; font-weight: 700; letter-spacing: -0.045em; color: #fff; }
+        .launch-sub { margin: 7px 0 0; color: #9aa4b5; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.2em; text-transform: uppercase; }
+        .launch-status { margin: 34px 0 0; color: #8a95a8; font-size: 0.78rem; letter-spacing: 0.01em; }
+        .launch-bar { height: 3px; width: 160px; margin: 13px auto 0; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
+        .launch-bar span { display: block; width: 38%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #5e6ad2, #a78bfa); animation: launchProgress 1.35s ease-in-out infinite; }
+        @keyframes launchRise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes launchProgress { 0% { transform: translateX(-120%); } 100% { transform: translateX(370%); } }
+        .launch-foot { position: absolute; bottom: 26px; left: 0; right: 0; text-align: center; color: #596273; font-size: 0.68rem; letter-spacing: 0.08em; text-transform: uppercase; }
+
         /* --- Transition polish --- */
         .sidebar-user { border-radius: 10px; padding: 6px; margin: -6px; transition: background 0.2s ease, transform 0.22s var(--ease-out-expo); }
         .sidebar-user:hover { background: rgba(255,255,255,0.035); transform: translateX(2px); }
@@ -3303,6 +3338,18 @@ HTML_TEMPLATE = r"""
     </style>
 </head>
 <body>
+    <div id="launchScreen" role="status" aria-label="Opening Tasko Workspace" aria-live="polite">
+        <div class="launch-content">
+            <div class="launch-mark" aria-hidden="true">
+                <svg viewBox="0 0 48 48" fill="none"><path d="M11 25.5L19.5 34L37 14" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+            <h1 class="launch-title">Tasko</h1>
+            <div class="launch-sub">Workspace</div>
+            <div class="launch-status">Opening your workspace…</div>
+            <div class="launch-bar" aria-hidden="true"><span></span></div>
+        </div>
+        <div class="launch-foot">Secure workspace · Preparing your session</div>
+    </div>
     <div id="toastContainer" aria-live="polite" aria-atomic="true" role="status"></div>
     <div id="appScrollProgress"></div>
     <div id="globalLoader">
@@ -5311,6 +5358,27 @@ HTML_TEMPLATE = r"""
                 });
             });
         }
+
+        // Launch screen: show the native app-style splash briefly, then fade it away.
+        const launchScreenStarted = performance.now();
+        let launchScreenClosed = false;
+        function closeLaunchScreen() {
+            if (launchScreenClosed) return;
+            launchScreenClosed = true;
+            const splash = document.getElementById("launchScreen");
+            if (!splash) return;
+            const wait = Math.max(0, 850 - (performance.now() - launchScreenStarted));
+            setTimeout(() => {
+                splash.classList.add("launch-done");
+                setTimeout(() => splash.remove(), 650);
+            }, wait);
+        }
+        function scheduleLaunchScreenClose() {
+            if (document.readyState === "complete") closeLaunchScreen();
+            else window.addEventListener("load", closeLaunchScreen, { once: true });
+            setTimeout(closeLaunchScreen, 4000);
+        }
+        scheduleLaunchScreenClose();
 
         window.addEventListener("DOMContentLoaded", () => {
             initMotionEffects();
