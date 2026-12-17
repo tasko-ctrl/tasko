@@ -196,11 +196,17 @@ def test_landing_and_app_pages(client):
                    "id=\"pricing\"", "id=\"stories\"", "/demo", "Free vs Flow",
                    "Everything in Free, plus:", "50/day up to 50 people",
                    "For the technically curious", "Channels, DMs and file sharing are Flow-only",
-                   "Task comments and People Ops"):
+                   "Task comments and People Ops", "Upload a photo. Get a clear verdict.",
+                   "What the AI checks", "What stays human", "Flow · up to 50 people",
+                   "₹149", "₹7,999", "the seats you buy are your Flow people limit"):
         assert marker in landing, marker
     app_page = client.get("/app").get_data(as_text=True)
     assert 'name="viewport"' in app_page
     assert "*, *::before, *::after { box-sizing: border-box; }" in app_page
+    for marker in ('id="dashboardStats"', 'id="dashboardRecent"', "renderDashboardStats",
+                   "permissionSummary", "createTaskBusy", "proofBusyTasks",
+                   "Needs review"):
+        assert marker in app_page, marker
     demo = client.get("/demo")
     assert demo.status_code == 200
     assert "Interactive demo" in demo.get_data(as_text=True)

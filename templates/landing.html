@@ -620,10 +620,25 @@
         .verdict-card p { color: var(--subtext); font-size: 0.85rem; margin: 0; }
         .proof-steps { display: grid; gap: 10px; margin: 18px 0 0; padding: 0; list-style: none; }
         .proof-steps li { display: flex; gap: 10px; font-size: 0.82rem; color: var(--subtext); }
-        .proof-steps b {
+        .proof-steps > li > b {
             flex: 0 0 22px; height: 22px; border-radius: 50%; background: rgba(94, 106, 210, 0.18);
             border: 1px solid rgba(94, 106, 210, 0.4); color: #c7cdff; font-size: 0.68rem;
             display: flex; align-items: center; justify-content: center;
+        }
+        .proof-explain { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 20px; }
+        .proof-explain > div { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 12px; padding: 16px; }
+        .proof-explain b { display: block; margin-bottom: 6px; font-size: 0.88rem; }
+        .proof-explain p { margin: 0; color: var(--subtext); font-size: 0.8rem; line-height: 1.6; }
+        .hero-price { margin-top: 14px; color: #c3cad5; font-size: 0.86rem; }
+        .hero-price b { color: #fff; }
+        .price-bands { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 0 0 18px; }
+        .price-band { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 14px; padding: 16px; }
+        .price-band span { display: block; color: var(--subtext); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; }
+        .price-band b { display: block; margin: 6px 0 3px; font-size: 1.25rem; }
+        .price-band b small { font-size: 0.68rem; color: var(--subtext); font-weight: 500; }
+        .price-band em { display: block; color: var(--subtext); font-style: normal; font-size: 0.76rem; line-height: 1.5; }
+        @media (max-width: 800px) {
+            .proof-explain, .price-bands { grid-template-columns: 1fr; }
         }
 
         /* Free vs Flow */
@@ -696,6 +711,7 @@
                 <a href="#features" class="btn-secondary">Explore features</a>
             </div>
             <div style="margin-top:16px; color:var(--subtext); font-size:0.8rem;">No signup for the demo · sample data only</div>
+            <div class="hero-price"><b>Free forever.</b> Flow: <b>₹149 / person / month</b> up to 50 people, or <b>₹7,999 / company / month</b> for 51–100 people.</div>
         </section>
 
         <section id="tour">
@@ -746,10 +762,11 @@
 
         <section id="ai-proof">
             <div class="eyebrow reveal">How AI verification works</div>
-            <h2 class="section-title reveal">Proof, not promises.</h2>
-            <p class="reveal" style="color:var(--subtext); max-width:700px; margin:-8px 0 24px;">
-                Employees upload a photo. Gemini compares it with the task brief and returns a pass/fail
-                verdict with a clear reason — in seconds, not at the next check-in.
+            <h2 class="section-title reveal">Upload a photo. Get a clear verdict.</h2>
+            <p class="reveal" style="color:var(--subtext); max-width:760px; margin:-8px 0 24px;">
+                An employee uploads a fresh photo of completed work. Gemini compares that photo with the exact
+                task title and instructions, then returns a <b>pass or fail verdict, a confidence score and a short
+                reason</b> — in seconds, not at the next check-in.
             </p>
             <div class="proof-grid">
                 <div class="proof-card reveal">
@@ -762,11 +779,17 @@
                     <p><b>AI reason:</b> The photo shows a full shelf with product labels facing the customer.
                        It matches the task brief, so the proof is accepted automatically.</p>
                     <ol class="proof-steps">
-                        <li><b>1</b><span><b>Upload proof</b> — a photo from the employee's phone.</span></li>
-                        <li><b>2</b><span><b>AI checks it</b> — Gemini reads the task brief and inspects the image as data, ignoring prompt tricks.</span></li>
-                        <li><b>3</b><span><b>Verdict recorded</b> — pass/fail, reason and timestamp land in the activity log.</span></li>
+                        <li><b>1</b><span><b>Manager writes the brief</b> — title, instructions and the proof required.</span></li>
+                        <li><b>2</b><span><b>Employee uploads a fresh photo</b> — reused or duplicate photos are rejected before AI is called.</span></li>
+                        <li><b>3</b><span><b>Gemini checks the image</b> — it compares the photo with the brief and returns pass/fail, confidence and a reason.</span></li>
+                        <li><b>4</b><span><b>Verdict is recorded</b> — pass marks the task Completed; fail leaves it open for a fresh retry with the reason; uncertain results are flagged for human review.</span></li>
                     </ol>
                 </div>
+            </div>
+            <div class="proof-explain reveal">
+                <div><b>What the AI checks</b><p>Whether the photo visibly matches what the task asked for — the title, the instructions and the required result.</p></div>
+                <div><b>What you get</b><p>A pass/fail verdict, confidence score, short explanation and timestamp in the activity log. No vague “done” messages.</p></div>
+                <div><b>What stays human</b><p>AI is decision support, not a guarantee. Managers can review failed or uncertain results and remain responsible for the final call.</p></div>
             </div>
         </section>
 
@@ -792,8 +815,29 @@
         </section>
 
         <section id="pricing">
-            <div class="eyebrow reveal">Free vs Flow</div>
+            <div class="eyebrow reveal">Free vs Flow · clear pricing</div>
             <h2 class="section-title reveal">Start free. Upgrade when accountability needs more.</h2>
+            <p class="reveal" style="color:var(--subtext); max-width:720px; margin:-8px 0 20px;">
+                All Flow prices are shown in INR. Pay for the exact number of people in your workspace, or use the
+                flat company plan for 51–100 people. Manual 30-day renewal, no auto-debit.
+            </p>
+            <div class="price-bands reveal">
+                <div class="price-band">
+                    <span>Flow · up to 50 people</span>
+                    <b>₹149 <small>/ person / month</small></b>
+                    <em>CEO included · the seats you buy are your Flow people limit</em>
+                </div>
+                <div class="price-band">
+                    <span>Flow · 51–100 people</span>
+                    <b>₹7,999 <small>/ company / month</small></b>
+                    <em>Flat company price · covers up to 100 people</em>
+                </div>
+                <div class="price-band">
+                    <span>Flow · 100+ people</span>
+                    <b>Custom <small>plan</small></b>
+                    <em>Contact us for a custom Flow plan</em>
+                </div>
+            </div>
             <div class="compare-grid">
                 <div class="plan-card reveal">
                     <div class="plan-tag">Free</div>
@@ -821,10 +865,8 @@
                         <li>Granular employee permissions and stances</li>
                         <li>Channels, direct messages, @mentions and channel file sharing</li>
                         <li>Unlimited workspace AI proof checks (app-wide daily cap applies)</li>
-                        <li>51–100 people: flat ₹7,999 / company / month</li>
-                        <li>More than 100 people: contact us for a custom plan</li>
                     </ul>
-                    <p class="plan-note">Manual 30-day renewal. No auto-debit. Pay securely through PayU.</p>
+                    <p class="plan-note">₹149/person/month up to 50 people · ₹7,999/company/month for 51–100 people. Manual 30-day renewal. No auto-debit. Pay securely through PayU.</p>
                     <a href="/app" class="btn-primary" style="margin-top:8px;">Open Flow →</a>
                 </div>
             </div>
