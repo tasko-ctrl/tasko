@@ -3790,6 +3790,20 @@ HTML_TEMPLATE = r"""
         html.reduce-motion .card, html.reduce-motion .flow-tier,
         html.reduce-motion .task-card, html.reduce-motion .kanban-col,
         html.reduce-motion .notif-item { transform: none !important; }
+
+        /* Main-app performance: decorative paint loops stay off so typing,
+           scrolling and hovering do not repaint large masked/gradient layers. */
+        .pulsing-dot,
+        .flow-hero,
+        .flow-tier.selected,
+        .flow-feature.unlocked .flow-dot,
+        .flow-status-badge.active,
+        .notif-empty { animation: none !important; }
+        .card::after,
+        .badge-done::after,
+        .badge-pending::after,
+        .badge-failed::after { display: none !important; }
+        .card:hover { transform: none !important; }
     </style>
 </head>
 <body class="christmas-theme">
