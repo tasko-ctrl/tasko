@@ -745,6 +745,109 @@ def test_reassigning_a_completed_task_clears_proof_and_ai(client, monkeypatch):
     assert not os.path.exists(old_proof_path)
 
 
+def test_public_stats_switch_from_simulated_to_real(client, monkeypatch):
+    with Tasko.get_db() as conn:
+        total = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    monkeypatch.setattr(Tasko, "REAL_STATISTICS_THRESHOLD", 10**9)
+    simulated = client.get("/api/public-stats").get_json()
+    assert simulated["simulated"] is True
+    assert simulated["registered"] is None
+    assert simulated["simulation"]["registered_min"] < simulated["simulation"]["registered_max"]
+    monkeypatch.setattr(Tasko, "REAL_STATISTICS_THRESHOLD", 0)
+    real = client.get("/api/public-stats").get_json()
+    assert real["simulated"] is False
+    assert real["registered"] == total
+    assert real["countries"] >= 0
+
+
+def test_scheduled_operation_generates_once_and_notifies(client):
+    ceo = signup(client, "SchedBoss", "schedboss@ops.test", company_name="Sched Co")
+    company_id = str(ceo["user"]["company_id"])
+    employee = signup(client, "SchedWorker", "schedworker@ops.test", role="Employee",
+                      company_id=company_id)
+    assert client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": "schedworker@ops.test", "stance": "Ops", "permissions": []}).status_code == 200
+    today = Tasko.now_local().date().isoformat()
+    created = client.post("/api/scheduled-operations", headers=auth(ceo["token"]), json={
+        "title": "Open the office", "description": "Unlock the shutters",
+        "assigned_to": "schedworker@ops.test", "priority": "High",
+        "schedule_kind": "once", "start_date": today, "run_time": "00:01",
+        "timezone": "Asia/Kolkata", "duration_minutes": 15, "notification": True})
+    assert created.status_code == 200, created.get_json()
+    with Tasko.get_db() as conn:
+        row = conn.execute("SELECT * FROM scheduled_operations WHERE id = ?",
+                           (created.get_json()["id"],)).fetchone()
+    processed = Tasko.run_due_scheduled_operations(now_ts=row["next_run_at"] + 1)
+    assert processed >= 1
+    with Tasko.get_db() as conn:
+        tasks = conn.execute("SELECT * FROM tasks WHERE company_id = ? AND title = 'Open the office'",
+                             (company_id,)).fetchall()
+        notices = conn.execute("SELECT * FROM system_notifications WHERE company_id = ? AND recipient_email = ?",
+                               (company_id, "schedworker@ops.test")).fetchall()
+    assert len(tasks) == 1
+    assert tasks[0]["assigned_to"] == "SchedWorker"
+    assert len(notices) == 1
+    Tasko.run_due_scheduled_operations(now_ts=row["next_run_at"] + 5)
+    with Tasko.get_db() as conn:
+        again = conn.execute("SELECT COUNT(*) FROM tasks WHERE company_id = ? AND title = 'Open the office'",
+                             (company_id,)).fetchone()[0]
+    assert again == 1
+
+
+def test_sequential_workflow_unlocks_on_accepted_proof(client, monkeypatch):
+    class WorkflowParsed:
+        def model_dump(self):
+            return {"passed": True, "reason": "The photo shows the completed step.",
+                    "observations": "The required work is visible.", "confidence": 0.95,
+                    "needs_review": False}
+
+    class WorkflowResponse:
+        parsed = WorkflowParsed()
+
+    class WorkflowModels:
+        def generate_content(self, **_kwargs):
+            return WorkflowResponse()
+
+    class WorkflowClient:
+        models = WorkflowModels()
+
+    monkeypatch.setattr(Tasko, "client", WorkflowClient())
+    ceo = signup(client, "FlowBoss", "flowboss@wf.test", company_name="WF Co")
+    company_id = str(ceo["user"]["company_id"])
+    employee = signup(client, "FlowWorker", "flowworker@wf.test", role="Employee", company_id=company_id)
+    assert client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": "flowworker@wf.test", "stance": "Ops", "permissions": []}).status_code == 200
+    today = Tasko.now_local().date().isoformat()
+    created = client.post("/api/workflows", headers=auth(ceo["token"]), json={
+        "name": "Office Opening Workflow", "assigned_to": "flowworker@wf.test",
+        "start_date": today, "run_time": "00:01", "timezone": "Asia/Kolkata",
+        "schedule_kind": "once", "steps": [
+            {"title": "Arrive at office", "description": "Photo at entrance", "priority": "High", "duration_minutes": 15},
+            {"title": "Unlock main entrance", "description": "Photo of open door", "priority": "High", "duration_minutes": 15},
+        ]})
+    assert created.status_code == 200, created.get_json()
+    with Tasko.get_db() as conn:
+        wf = conn.execute("SELECT * FROM workflows WHERE id = ?", (created.get_json()["id"],)).fetchone()
+    Tasko.start_due_workflows(now_ts=wf["next_run_at"] + 1)
+    with Tasko.get_db() as conn:
+        tasks = conn.execute("SELECT * FROM tasks WHERE company_id = ? AND workflow_id = ?",
+                             (company_id, wf["id"])).fetchall()
+    assert len(tasks) == 1
+    assert tasks[0]["title"] == "Arrive at office"
+    # Complete the active step through proof verification; the next step unlocks.
+    image_buf = io.BytesIO()
+    Image.new("RGB", (40, 40), "green").save(image_buf, format="JPEG")
+    image = base64.b64encode(image_buf.getvalue()).decode()
+    verified = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]),
+                           json={"task_id": tasks[0]["id"], "image": image})
+    assert verified.status_code == 200, verified.get_json()
+    with Tasko.get_db() as conn:
+        next_tasks = conn.execute("SELECT * FROM tasks WHERE company_id = ? AND workflow_id = ? ORDER BY id",
+                                  (company_id, wf["id"])).fetchall()
+    assert [t["title"] for t in next_tasks] == ["Arrive at office", "Unlock main entrance"]
+    assert next_tasks[1]["status"] == "Pending"
+
+
 def test_http_only_cookie_session_and_logout(client):
     ceo = signup(client, "Cookie", "cookie@flow.test", company_name="Cookie Co")
     login = client.post("/api/login", json={

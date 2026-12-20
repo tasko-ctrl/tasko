@@ -148,7 +148,7 @@ client = (genai.Client(api_key=GEMINI_API_KEY,
                        http_options=types.HttpOptions(timeout=AI_TIMEOUT_MS))
           if GEMINI_API_KEY else None)
 
-# "Daily" routines reset at midnight in THIS timezone. Change with an APP_TIMEZONE variable if needed.
+# "Daily" routines reset at midnight in THIS timezone. Change with an APP_TIMEZONE_NAME variable if needed.
 APP_TIMEZONE_NAME = os.environ.get("APP_TIMEZONE", "Asia/Kolkata")
 try:
     APP_TZ = ZoneInfo(APP_TIMEZONE_NAME)
@@ -246,6 +246,18 @@ CHRISTMAS_OFFER = {
     "company_price": FLOW_COMPANY_PRICES["51-100"],
     "company_price_display": f"{FLOW_COMPANY_PRICES['51-100']:,}",
     "note": "Festive display price. Flow is sold in 30-day periods; struck-through prices are seasonal reference prices, not past charges.",
+}
+
+# Public activity display switches from illustrative values to real aggregates
+# only after the workspace reaches this many registered accounts.
+REAL_STATISTICS_THRESHOLD = 1000
+SIMULATED_ACTIVITY = {
+    "registered_min": 1980,
+    "registered_max": 2360,
+    "registered_start": 2140,
+    "countries_min": 7,
+    "countries_max": 11,
+    "countries_start": 9,
 }
 FLOW_CHECKOUT_TTL = 2 * 60 * 60  # how long a PayU checkout stays usable (a paid one is always honoured)
 FLOW_CONTACT_EMAIL = "taskofeedback@gmail.com"
@@ -805,6 +817,68 @@ def init_db():
             );
             CREATE INDEX IF NOT EXISTS idx_notification_reads_user
                 ON notification_reads (user_email, notification_id);
+            CREATE TABLE IF NOT EXISTS scheduled_operations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                assigned_to TEXT NOT NULL DEFAULT '',
+                team_id INTEGER,
+                priority TEXT NOT NULL DEFAULT 'Medium',
+                schedule_kind TEXT NOT NULL DEFAULT 'once',
+                start_date TEXT NOT NULL,
+                run_time TEXT NOT NULL,
+                timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+                weekdays TEXT NOT NULL DEFAULT '',
+                duration_minutes INTEGER NOT NULL DEFAULT 15,
+                notification INTEGER NOT NULL DEFAULT 1,
+                next_run_at INTEGER,
+                last_run_at INTEGER,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_scheduled_ops_company
+                ON scheduled_operations (company_id, active, next_run_at);
+            CREATE TABLE IF NOT EXISTS scheduled_occurrences (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                schedule_id INTEGER NOT NULL,
+                company_id TEXT NOT NULL,
+                occurrence_key TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (schedule_id, occurrence_key)
+            );
+            CREATE TABLE IF NOT EXISTS workflows (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                assigned_to TEXT NOT NULL,
+                timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+                start_date TEXT NOT NULL,
+                run_time TEXT NOT NULL,
+                schedule_kind TEXT NOT NULL DEFAULT 'once',
+                weekdays TEXT NOT NULL DEFAULT '',
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                next_run_at INTEGER,
+                current_position INTEGER NOT NULL DEFAULT 0,
+                current_task_id INTEGER,
+                status TEXT NOT NULL DEFAULT 'scheduled'
+            );
+            CREATE INDEX IF NOT EXISTS idx_workflows_company
+                ON workflows (company_id, status, next_run_at);
+            CREATE TABLE IF NOT EXISTS workflow_steps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workflow_id INTEGER NOT NULL,
+                company_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                priority TEXT NOT NULL DEFAULT 'Medium',
+                duration_minutes INTEGER NOT NULL DEFAULT 15,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (workflow_id, position)
+            );
         """)
         # Upgrade older databases: add missing columns (safe to run many times).
         for column, ddl in (
@@ -814,6 +888,7 @@ def init_db():
             ("last_seen_at", "last_seen_at INTEGER NOT NULL DEFAULT 0"),
             ("created_at", "created_at INTEGER NOT NULL DEFAULT 0"),
             ("avatar", "avatar TEXT NOT NULL DEFAULT ''"),
+            ("country", "country TEXT NOT NULL DEFAULT ''"),
         ):
             existing_cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
             if column not in existing_cols:
@@ -833,6 +908,11 @@ def init_db():
             ("ai_confidence", "ai_confidence REAL DEFAULT 0"),
             ("ai_needs_review", "ai_needs_review INTEGER DEFAULT 0"),
             ("created_by", "created_by TEXT NOT NULL DEFAULT ''"),
+            ("scheduled_occurrence_id", "scheduled_occurrence_id INTEGER"),
+            ("workflow_id", "workflow_id INTEGER"),
+            ("workflow_step_id", "workflow_step_id INTEGER"),
+            ("workflow_order", "workflow_order INTEGER"),
+            ("workflow_locked", "workflow_locked INTEGER DEFAULT 0"),
         ):
             existing_cols = [r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
             if column not in existing_cols:
@@ -850,6 +930,8 @@ def init_db():
         # New Flow columns for databases created before seat limits and company size existed.
         for table, column, ddl in (
             ("workspace_plans", "seat_limit", "seat_limit INTEGER NOT NULL DEFAULT 0"),
+            ("system_notifications", "company_id", "company_id TEXT NOT NULL DEFAULT ''"),
+            ("system_notifications", "recipient_email", "recipient_email TEXT NOT NULL DEFAULT ''"),
             ("checkout_sessions", "seat_limit", "seat_limit INTEGER NOT NULL DEFAULT 0"),
             ("pending_signups", "company_size", "company_size INTEGER NOT NULL DEFAULT 0"),
             ("checkout_sessions", "payu_txnid", "payu_txnid TEXT NOT NULL DEFAULT ''"),
@@ -1180,6 +1262,277 @@ def log_history(conn, company_id, action):
         "INSERT INTO history (company_id, action, time) VALUES (?, ?, ?)",
         (str(company_id), action, now_local().strftime("%Y-%m-%d %H:%M"))
     )
+
+
+def _notify_user(conn, company_id, email, title, body, link_url="/app",
+                 link_label="Open workspace", severity="info"):
+    if not email:
+        return
+    conn.execute(
+        "INSERT INTO system_notifications "
+        "(title, body, severity, audience, link_url, link_label, reach, created_by, created_at, company_id, recipient_email) "
+        "VALUES (?, ?, ?, 'employee', ?, ?, 1, 'tasko-scheduler', ?, ?, ?)",
+        (title, body, severity, link_url, link_label, int(time.time()), str(company_id), email)
+    )
+
+
+def _parse_hhmm(value):
+    match = re.fullmatch(r"(\d{1,2}):(\d{2})", str(value or "").strip())
+    if not match:
+        raise ValueError("Time must use HH:MM.")
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if hour > 23 or minute > 59:
+        raise ValueError("Time must use HH:MM.")
+    return hour, minute
+
+
+def _schedule_timezone(value):
+    name = str(value or APP_TIMEZONE_NAME or "Asia/Kolkata").strip()
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        raise ValueError("Unknown timezone.")
+
+
+def _compute_schedule_next(schedule, reference_ts=None):
+    """Return the next UTC epoch for an operation/workflow schedule."""
+    kind = str(schedule["schedule_kind"] if not isinstance(schedule, dict) else schedule.get("schedule_kind", "once"))
+    start_date = str(schedule["start_date"] if not isinstance(schedule, dict) else schedule.get("start_date", ""))
+    run_time = str(schedule["run_time"] if not isinstance(schedule, dict) else schedule.get("run_time", ""))
+    weekdays_raw = schedule["weekdays"] if not isinstance(schedule, dict) else schedule.get("weekdays", "")
+    tz = _schedule_timezone(schedule["timezone"] if not isinstance(schedule, dict) else schedule.get("timezone"))
+    start = datetime.date.fromisoformat(start_date)
+    hour, minute = _parse_hhmm(run_time)
+    weekdays = set()
+    for part in str(weekdays_raw or "").split(","):
+        part = part.strip()
+        if part.isdigit() and 0 <= int(part) <= 6:
+            weekdays.add(int(part))
+    if not weekdays:
+        weekdays = {start.weekday()}
+    reference = int(reference_ts if reference_ts is not None else time.time())
+    candidate_date = start
+    candidate = datetime.datetime.combine(candidate_date, datetime.time(hour, minute), tzinfo=tz)
+    if kind == "once":
+        return int(candidate.timestamp())
+    if kind == "daily":
+        while int(candidate.timestamp()) <= reference:
+            candidate_date += datetime.timedelta(days=1)
+            candidate = datetime.datetime.combine(candidate_date, datetime.time(hour, minute), tzinfo=tz)
+        return int(candidate.timestamp())
+    # weekly and custom weekday schedules
+    for _ in range(366 * 6):
+        if candidate_date.weekday() in weekdays and int(candidate.timestamp()) > reference:
+            return int(candidate.timestamp())
+        candidate_date += datetime.timedelta(days=1)
+        candidate = datetime.datetime.combine(candidate_date, datetime.time(hour, minute), tzinfo=tz)
+    raise ValueError("Could not calculate the next schedule.")
+
+
+def _create_scheduled_tasks(conn, schedule, occurrence_ts):
+    tz = _schedule_timezone(schedule["timezone"])
+    deadline_local = datetime.datetime.fromtimestamp(occurrence_ts, tz) + datetime.timedelta(
+        minutes=max(1, int(schedule["duration_minutes"] or 15))
+    )
+    deadline = deadline_local.strftime("%Y-%m-%dT%H:%M")
+    recipients = []
+    company_id = str(schedule["company_id"])
+    if schedule["team_id"]:
+        rows = conn.execute(
+            "SELECT u.email, u.name FROM team_members m JOIN users u ON u.email = m.employee_email "
+            "WHERE m.team_id = ? AND m.company_id = ? AND u.status = 'Approved' ORDER BY u.name",
+            (schedule["team_id"], company_id)
+        ).fetchall()
+        recipients.extend((r["email"], r["name"]) for r in rows)
+    elif schedule["assigned_to"]:
+        row = conn.execute(
+            "SELECT email, name FROM users WHERE email = ? AND company_id = ? AND status = 'Approved'",
+            (schedule["assigned_to"], company_id)
+        ).fetchone()
+        if row:
+            recipients.append((row["email"], row["name"]))
+    created_at = now_local().strftime("%Y-%m-%d %H:%M")
+    for email, name in recipients:
+        conn.execute(
+            "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, "
+            "created_at, created_by, company_id, scheduled_occurrence_id) VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?, ?)",
+            (schedule["title"], schedule["description"] or "", name, deadline, schedule["priority"],
+             created_at, schedule["created_by"], company_id, schedule["_occurrence_id"])
+        )
+        if schedule["notification"]:
+            _notify_user(conn, company_id, email, f"New operation: {schedule['title']}",
+                         f"Available now · deadline {deadline_local.strftime('%d %b %Y, %H:%M')} ({schedule['timezone']}).",
+                         "/app", "Open Assigned Operations")
+    if recipients:
+        log_history(conn, company_id,
+                    f"Scheduled operation '{schedule['title']}' generated for "
+                    f"{', '.join(name for _, name in recipients)}")
+
+
+def run_due_scheduled_operations(now_ts=None):
+    """Backend scheduler tick. Safe across workers thanks to BEGIN IMMEDIATE + unique occurrences."""
+    now_ts = int(now_ts if now_ts is not None else time.time())
+    processed = 0
+    try:
+        with get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            due = conn.execute(
+                "SELECT * FROM scheduled_operations WHERE active = 1 AND next_run_at IS NOT NULL "
+                "AND next_run_at <= ? ORDER BY next_run_at LIMIT 20", (now_ts,)
+            ).fetchall()
+            for schedule in due:
+                schedule = dict(schedule)
+                next_run = schedule["next_run_at"]
+                guard = 0
+                while next_run is not None and int(next_run) <= now_ts and guard < 20:
+                    guard += 1
+                    tz = _schedule_timezone(schedule["timezone"])
+                    key = datetime.datetime.fromtimestamp(int(next_run), tz).strftime("%Y%m%dT%H%M")
+                    cursor = conn.execute(
+                        "INSERT OR IGNORE INTO scheduled_occurrences "
+                        "(schedule_id, company_id, occurrence_key, created_at) VALUES (?, ?, ?, ?)",
+                        (schedule["id"], schedule["company_id"], key, int(time.time()))
+                    )
+                    if cursor.rowcount:
+                        occ_id = conn.execute(
+                            "SELECT id FROM scheduled_occurrences WHERE schedule_id = ? AND occurrence_key = ?",
+                            (schedule["id"], key)
+                        ).fetchone()["id"]
+                        schedule["_occurrence_id"] = occ_id
+                        _create_scheduled_tasks(conn, schedule, int(next_run))
+                    last_run = int(next_run)
+                    if schedule["schedule_kind"] == "once":
+                        next_run = None
+                        active = 0
+                    else:
+                        next_run = _compute_schedule_next(schedule, reference_ts=last_run)
+                        active = 1
+                    conn.execute(
+                        "UPDATE scheduled_operations SET next_run_at = ?, last_run_at = ?, active = ? WHERE id = ?",
+                        (next_run, last_run, active, schedule["id"])
+                    )
+                    schedule["next_run_at"] = next_run
+                    schedule["active"] = active
+                    processed += 1
+                    if next_run is None or int(next_run) > now_ts:
+                        break
+    except Exception:
+        app.logger.exception("Scheduled operation tick failed")
+    return processed
+
+
+def _create_workflow_step_task(conn, workflow, step, activation_ts):
+    tz = _schedule_timezone(workflow["timezone"])
+    deadline = (datetime.datetime.fromtimestamp(int(activation_ts), tz) + datetime.timedelta(
+        minutes=max(1, int(step["duration_minutes"] or 15))
+    )).strftime("%Y-%m-%dT%H:%M")
+    user_row = conn.execute(
+        "SELECT email, name FROM users WHERE email = ? AND company_id = ? AND status = 'Approved'",
+        (workflow["assigned_to"], workflow["company_id"])
+    ).fetchone()
+    if not user_row:
+        return None
+    task_id = conn.execute(
+        "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, "
+        "created_at, created_by, company_id, workflow_id, workflow_step_id, workflow_order, workflow_locked) "
+        "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?, ?, ?, ?, 0)",
+        (step["title"], step["description"] or "", user_row["name"], deadline, step["priority"],
+         now_local().strftime("%Y-%m-%d %H:%M"), workflow["created_by"], workflow["company_id"],
+         workflow["id"], step["id"], step["position"])
+    ).lastrowid
+    conn.execute(
+        "UPDATE workflows SET status = 'active', current_position = ?, current_task_id = ?, next_run_at = NULL "
+        "WHERE id = ?", (step["position"], task_id, workflow["id"])
+    )
+    _notify_user(conn, workflow["company_id"], user_row["email"],
+                 f"Workflow active: {workflow['name']}", f"Current operation: {step['title']}",
+                 "/app", "Open Assigned Operations")
+    log_history(conn, workflow["company_id"],
+                f"Workflow '{workflow['name']}' activated step {step['position']}: {step['title']} for {user_row['name']}")
+    return task_id
+
+
+def start_due_workflows(now_ts=None):
+    now_ts = int(now_ts if now_ts is not None else time.time())
+    started = 0
+    try:
+        with get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            due = conn.execute(
+                "SELECT * FROM workflows WHERE status = 'scheduled' AND next_run_at IS NOT NULL AND next_run_at <= ? "
+                "ORDER BY next_run_at LIMIT 20", (now_ts,)
+            ).fetchall()
+            for workflow in due:
+                step = conn.execute(
+                    "SELECT * FROM workflow_steps WHERE workflow_id = ? AND company_id = ? ORDER BY position LIMIT 1",
+                    (workflow["id"], workflow["company_id"])
+                ).fetchone()
+                if step and _create_workflow_step_task(conn, workflow, step, workflow["next_run_at"]):
+                    started += 1
+                else:
+                    conn.execute("UPDATE workflows SET status = 'cancelled' WHERE id = ?", (workflow["id"],))
+    except Exception:
+        app.logger.exception("Workflow activation tick failed")
+    return started
+
+
+def advance_workflow(conn, task, manual=False):
+    """Create the next sequential operation only after the current one is accepted."""
+    if not task["workflow_id"]:
+        return False
+    workflow = conn.execute(
+        "SELECT * FROM workflows WHERE id = ? AND company_id = ?", (task["workflow_id"], task["company_id"])
+    ).fetchone()
+    if not workflow or workflow["current_task_id"] != task["id"]:
+        return False
+    if task["status"] != "Completed":
+        return False
+    if not manual and task["ai_needs_review"]:
+        return False
+    next_step = conn.execute(
+        "SELECT * FROM workflow_steps WHERE workflow_id = ? AND company_id = ? AND position > ? "
+        "ORDER BY position LIMIT 1",
+        (workflow["id"], workflow["company_id"], workflow["current_position"] or 0)
+    ).fetchone()
+    if next_step:
+        _create_workflow_step_task(conn, workflow, next_step, int(time.time()))
+        return True
+    if workflow["schedule_kind"] in ("daily", "weekly", "custom"):
+        next_run = _compute_schedule_next(workflow, reference_ts=int(time.time()))
+        conn.execute(
+            "UPDATE workflows SET status = 'scheduled', current_position = 0, current_task_id = NULL, "
+            "next_run_at = ? WHERE id = ?", (next_run, workflow["id"])
+        )
+    else:
+        conn.execute(
+            "UPDATE workflows SET status = 'completed', current_task_id = NULL WHERE id = ?", (workflow["id"],)
+        )
+    ceo = conn.execute(
+        "SELECT email FROM users WHERE company_id = ? AND role = 'CEO' LIMIT 1", (workflow["company_id"],)
+    ).fetchone()
+    if ceo:
+        _notify_user(conn, workflow["company_id"], ceo["email"],
+                     f"Workflow completed: {workflow['name']}",
+                     "All sequential operations were completed.", "/app", "Open Command Centre")
+    log_history(conn, workflow["company_id"], f"Workflow '{workflow['name']}' completed")
+    return True
+
+
+def _scheduler_loop():
+    while True:
+        try:
+            run_due_scheduled_operations()
+            start_due_workflows()
+        except Exception:
+            app.logger.exception("Background scheduler loop failed")
+        time.sleep(20)
+
+
+def _start_scheduler():
+    if os.environ.get("TASKO_SCHEDULER_DISABLED"):
+        return
+    if os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("PORT") or __name__ == "__main__":
+        threading.Thread(target=_scheduler_loop, daemon=True, name="tasko-scheduler").start()
 
 
 def serialize_user(row):
@@ -2113,9 +2466,13 @@ def _visible_notifications(conn, user, after_id=0, limit=50):
         "FROM system_notifications n "
         "LEFT JOIN notification_reads r "
         "  ON r.notification_id = n.id AND r.user_email = ? "
-        "WHERE n.recalled_at IS NULL AND n.audience IN ('all', ?) AND n.id > ? "
+        "WHERE n.recalled_at IS NULL AND ("
+        "  (n.recipient_email = '' AND n.audience IN ('all', ?)) "
+        "  OR (n.recipient_email = ? AND n.company_id = ?)"
+        ") AND n.id > ? "
         "ORDER BY n.id DESC LIMIT ?",
-        (user["email"], audience, int(after_id or 0), max(1, min(int(limit or 50), 100)))
+        (user["email"], audience, user["email"], str(user["company_id"]), int(after_id or 0),
+         max(1, min(int(limit or 50), 100)))
     ).fetchall()
 
 
@@ -2123,10 +2480,12 @@ def _unread_notification_count(conn, user):
     audience = _notification_audience(user["role"])
     row = conn.execute(
         "SELECT COUNT(*) AS c FROM system_notifications n "
-        "WHERE n.recalled_at IS NULL AND n.audience IN ('all', ?) "
-        "  AND NOT EXISTS (SELECT 1 FROM notification_reads r "
+        "WHERE n.recalled_at IS NULL AND ("
+        "  (n.recipient_email = '' AND n.audience IN ('all', ?)) "
+        "  OR (n.recipient_email = ? AND n.company_id = ?)"
+        ") AND NOT EXISTS (SELECT 1 FROM notification_reads r "
         "                  WHERE r.notification_id = n.id AND r.user_email = ?)",
-        (audience, user["email"])
+        (audience, user["email"], str(user["company_id"]), user["email"])
     ).fetchone()
     return int(row["c"] or 0)
 
@@ -3240,6 +3599,9 @@ HTML_TEMPLATE = r"""
         .motion-toggle.on { background: var(--accent); border-color: var(--accent); }
         .motion-toggle.on .motion-knob { transform: translateX(22px); background: #fff; }
         .dashboard-error { margin: 0 0 14px; padding: 10px 12px; border-radius: 9px; border: 1px solid rgba(248,113,113,0.35); background: rgba(248,113,113,0.08); color: #fca5a5; font-size: 0.8em; }
+        .offline-banner { position: fixed; top: 0; left: 0; right: 0; z-index: 9000; padding: 9px 14px; background: linear-gradient(90deg, rgba(120,53,15,0.97), rgba(127,29,29,0.97)); border-bottom: 1px solid rgba(230,189,115,0.35); color: #fff3d6; font-size: 0.78em; text-align: center; box-shadow: 0 8px 30px rgba(0,0,0,0.35); }
+        .offline-banner b { letter-spacing: 0.06em; }
+        .offline-banner .offline-times { color: #e8cf9e; margin-top: 2px; font-size: 0.92em; }
         .dash-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 10px; margin-bottom: 14px; }
         .dash-stat { background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px; min-height: 78px; display: flex; flex-direction: column; justify-content: center; }
         .dash-stat span { font-size: 0.66em; color: var(--subtext); text-transform: uppercase; letter-spacing: 0.06em; }
@@ -3434,6 +3796,10 @@ HTML_TEMPLATE = r"""
             <div class="launch-bar" aria-hidden="true"><span></span></div>
         </div>
         <div class="launch-foot">Secure workspace · Preparing your session</div>
+    </div>
+    <div id="offlineBanner" class="offline-banner hidden" role="status" aria-live="polite">
+        <b>OFFLINE MODE — NO INTERNET CONNECTION</b>
+        <div class="offline-times">Your workspace is operating from locally saved data. Last synchronised: <span id="offlineLastSync">—</span> · Last local save: <span id="offlineLastSave">—</span></div>
     </div>
     <div id="toastContainer" aria-live="polite" aria-atomic="true" role="status"></div>
     <div id="appScrollProgress"></div>
@@ -3666,6 +4032,7 @@ HTML_TEMPLATE = r"""
                 <button type="button" id="navTasks" class="nav-item active" onclick="switchSection('tasksSection', this)">Assigned Operations</button>
                 <button type="button" class="nav-item" onclick="switchSection('routinesSection', this)">Daily Routines</button>
                 <button type="button" id="navAssign" class="nav-item ceo-only hidden" onclick="switchSection('assignSection', this)">Assign Task</button>
+                <button type="button" id="navScheduling" class="nav-item hidden" onclick="switchSection('schedulingSection', this)">Sequential Operations</button>
                 <button type="button" id="navRoutinesConfig" class="nav-item ceo-only hidden" onclick="switchSection('routinesConfigSection', this)">Set Daily Routines <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
                 <button type="button" id="navApprovals" class="nav-item ceo-only hidden" onclick="switchSection('approvalsSection', this)">Employee Approvals <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
                 <button type="button" id="navChat" class="nav-item" onclick="switchSection('chatSection', this)">Team Channels <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
@@ -3702,6 +4069,7 @@ HTML_TEMPLATE = r"""
                         </div>
                     </div>
 
+                    <div id="workflowOverview" class="hidden" style="margin-bottom:14px;"></div>
                     <div id="dashboardError" class="dashboard-error hidden" role="status"></div>
                     <div class="dash-stats" id="dashboardStats" aria-label="Workspace summary">
                         <div class="dash-stat"><span>Total tasks</span><b id="statTotalTasks">—</b><small id="statTaskScope">&nbsp;</small></div>
@@ -3811,8 +4179,61 @@ HTML_TEMPLATE = r"""
                 </div>
             </div>
 
-            <div id="teamsSection" class="section-view hidden">
+            <div id="schedulingSection" class="section-view hidden">
                 <div class="card">
+                    <h2>Scheduled Operations</h2>
+                    <p style="font-size:0.88em;color:var(--subtext);">Operations activate automatically from the backend scheduler, even when nobody has Tasko open.</p>
+                    <label class="settings-label">Operation title</label>
+                    <input type="text" id="schedTitle" maxlength="200" placeholder="e.g. Open the office">
+                    <label class="settings-label">Instructions</label>
+                    <textarea id="schedDescription" rows="2" maxlength="4000" placeholder="What needs to be done and what proof is required?"></textarea>
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">
+                        <div><label class="settings-label">Assignee or team</label><select id="schedAssignee"></select></div>
+                        <div><label class="settings-label">Priority</label><select id="schedPriority"><option>Low</option><option selected>Medium</option><option>High</option></select></div>
+                    </div>
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;">
+                        <div><label class="settings-label">Start date</label><input type="date" id="schedStartDate"></div>
+                        <div><label class="settings-label">Activation time</label><input type="time" id="schedRunTime" value="09:00"></div>
+                        <div><label class="settings-label">Timezone</label><input type="text" id="schedTimezone" placeholder="Asia/Kolkata"></div>
+                    </div>
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;">
+                        <div><label class="settings-label">Recurrence</label><select id="schedKind"><option value="once">One-time</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom weekdays</option></select></div>
+                        <div><label class="settings-label">Weekdays (0=Mon … 6=Sun)</label><input type="text" id="schedWeekdays" placeholder="1,2,3,4,5"></div>
+                        <div><label class="settings-label">Deadline after activation (minutes)</label><input type="number" id="schedDuration" value="15" min="1" max="1440"></div>
+                    </div>
+                    <label style="display:flex;align-items:center;gap:8px;font-size:0.84em;color:var(--subtext);"><input type="checkbox" id="schedNotify" checked style="width:auto;margin:0;"> Notify the assignee when the operation becomes available</label>
+                    <button type="button" id="createScheduleBtn" onclick="createScheduledOperation()" style="margin-top:14px;width:auto;">Create scheduled operation</button>
+                    <h4 style="margin-top:26px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">Scheduled operations</h4>
+                    <div id="scheduledOpList"><span style="color:var(--subtext);font-size:0.85em;">Loading…</span></div>
+                </div>
+
+                <div class="card">
+                    <h2>Sequential Operations</h2>
+                    <p style="font-size:0.88em;color:var(--subtext);">The next operation unlocks only after the current step is accepted. Upcoming steps stay locked and are never shown as actionable tasks.</p>
+                    <label class="settings-label">Workflow name</label>
+                    <input type="text" id="workflowName" maxlength="160" placeholder="e.g. Office Opening Workflow">
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;">
+                        <div><label class="settings-label">Assigned employee</label><select id="workflowAssignee"></select></div>
+                        <div><label class="settings-label">Start date</label><input type="date" id="workflowStartDate"></div>
+                        <div><label class="settings-label">Activation time</label><input type="time" id="workflowRunTime" value="09:00"></div>
+                    </div>
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;">
+                        <div><label class="settings-label">Recurrence</label><select id="workflowKind"><option value="once">One-time</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom weekdays</option></select></div>
+                        <div><label class="settings-label">Timezone</label><input type="text" id="workflowTimezone" placeholder="Asia/Kolkata"></div>
+                        <div><label class="settings-label">Weekdays (0=Mon … 6=Sun)</label><input type="text" id="workflowWeekdays" placeholder="1,2,3,4,5"></div>
+                    </div>
+                    <h4 style="margin-top:16px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">Steps</h4>
+                    <div id="workflowSteps"></div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                        <button type="button" onclick="addWorkflowStep()" style="width:auto;background:var(--input-bg);border:1px solid var(--border-color);box-shadow:none;">+ Add step</button>
+                        <button type="button" id="createWorkflowBtn" onclick="createWorkflow()" style="width:auto;">Create workflow</button>
+                    </div>
+                    <h4 style="margin-top:26px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">Workflows</h4>
+                    <div id="workflowList"><span style="color:var(--subtext);font-size:0.85em;">Loading…</span></div>
+                </div>
+            </div>
+
+            <div id="teamsSection" class="section-view hidden">                <div class="card">
                     <h2>Teams</h2>
                     <p style="font-size:0.9em; color:var(--subtext);">Group your employees into teams, pick a manager, then assign one task to the whole team at once.</p>
 
@@ -4376,6 +4797,115 @@ HTML_TEMPLATE = r"""
         let savedRefreshRate = VALID_REFRESH_RATES.includes(localStorage.getItem("tasko_refresh_rate"))
             ? localStorage.getItem("tasko_refresh_rate")
             : "10";
+        let lastOfflineData = null;
+        let lastOfflineSyncAt = 0;
+        let lastOfflineSaveAt = 0;
+
+        function openOfflineDB() {
+            return new Promise((resolve, reject) => {
+                const req = indexedDB.open("tasko-offline-v1", 1);
+                req.onupgradeneeded = () => {
+                    if (!req.result.objectStoreNames.contains("snapshots")) {
+                        req.result.createObjectStore("snapshots", { keyPath: "key" });
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+        }
+
+        function offlineKey() {
+            if (!currentUser || !currentUser.email) return "";
+            return `${currentUser.company_id || ""}:${currentUser.email}`;
+        }
+
+        function formatOfflineTime(ts) {
+            return ts ? new Date(ts).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "Not saved yet";
+        }
+
+        function paintOfflineBanner(show) {
+            const banner = document.getElementById("offlineBanner");
+            if (!banner) return;
+            banner.classList.toggle("hidden", !show);
+            const sync = document.getElementById("offlineLastSync");
+            const save = document.getElementById("offlineLastSave");
+            if (sync) sync.textContent = formatOfflineTime(lastOfflineSyncAt);
+            if (save) save.textContent = formatOfflineTime(lastOfflineSaveAt);
+        }
+
+        async function saveOfflineSnapshot(data) {
+            const key = offlineKey();
+            if (!key || !data || !("indexedDB" in window)) return;
+            lastOfflineData = data;
+            lastOfflineSyncAt = Date.now();
+            lastOfflineSaveAt = Date.now();
+            try {
+                const db = await openOfflineDB();
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction("snapshots", "readwrite");
+                    tx.objectStore("snapshots").put({ key, data, savedAt: lastOfflineSyncAt });
+                    tx.oncomplete = resolve;
+                    tx.onerror = () => reject(tx.error);
+                });
+                db.close();
+            } catch (err) { console.log("Offline snapshot save failed:", err); }
+        }
+
+        async function readOfflineSnapshot() {
+            const key = offlineKey();
+            if (!key || !("indexedDB" in window)) return null;
+            try {
+                const db = await openOfflineDB();
+                const row = await new Promise((resolve, reject) => {
+                    const tx = db.transaction("snapshots", "readonly");
+                    const req = tx.objectStore("snapshots").get(key);
+                    req.onsuccess = () => resolve(req.result || null);
+                    req.onerror = () => reject(req.error);
+                });
+                db.close();
+                return row;
+            } catch (err) { return null; }
+        }
+
+        async function restoreOfflineSnapshot() {
+            paintOfflineBanner(true);
+            if (!currentUser) return false;
+            const saved = await readOfflineSnapshot();
+            if (!saved || !saved.data) {
+                paintOfflineBanner(true);
+                return false;
+            }
+            const data = saved.data;
+            lastOfflineSyncAt = saved.savedAt || 0;
+            lastOfflineSaveAt = saved.savedAt || 0;
+            if (data.flow) { currentFlow = data.flow; applyFlowUI(); }
+            if (data.me) currentUser = Object.assign({}, currentUser, data.me);
+            cachedTasks = (data.tasks || []).filter(t => canSeeAllTasks() || t.assigned_to === currentUser.name);
+            renderTasks(cachedTasks);
+            renderDashboardStats(data.tasks || [], data.history || []);
+            paintOfflineBanner(true);
+            return true;
+        }
+
+        async function persistLocalSnapshot() {
+            if (!lastOfflineData || !currentUser) return;
+            lastOfflineSaveAt = Date.now();
+            try {
+                const db = await openOfflineDB();
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction("snapshots", "readwrite");
+                    tx.objectStore("snapshots").put({ key: offlineKey(), data: lastOfflineData, savedAt: lastOfflineSaveAt });
+                    tx.oncomplete = resolve;
+                    tx.onerror = () => reject(tx.error);
+                });
+                db.close();
+                paintOfflineBanner(!navigator.onLine);
+            } catch (err) { console.log("Periodic local save failed:", err); }
+        }
+        setInterval(persistLocalSnapshot, 10 * 60 * 1000);
+        window.addEventListener("offline", () => restoreOfflineSnapshot());
+        window.addEventListener("online", () => { paintOfflineBanner(false); lastDataSignature = ""; loadDashboardData(); });
+        if (!navigator.onLine) setTimeout(() => restoreOfflineSnapshot(), 900);
         let workspaceRefreshInterval = null;
         let approvalCheckInterval = null;
         let chatPollInterval = null;
@@ -5999,6 +6529,7 @@ HTML_TEMPLATE = r"""
             if (btnElement) btnElement.classList.add("active");
             if (sectionId === "chatSection") loadChatChannels();
             if (sectionId === "hrSection") loadHr();
+            if (sectionId === "schedulingSection") loadScheduling();
         };
 
         window.toggleAuth = function(formType) {
@@ -6246,6 +6777,8 @@ HTML_TEMPLATE = r"""
 
             document.querySelectorAll(".ceo-only").forEach(el => el.classList.add("hidden"));
             document.getElementById("navAssign").classList.toggle("hidden", !hasPerm("assign_tasks"));
+            const navScheduling = document.getElementById("navScheduling");
+            if (navScheduling) navScheduling.classList.toggle("hidden", !hasPerm("assign_tasks"));
             document.getElementById("navRoutinesConfig").classList.toggle("hidden", !hasPerm("config_routines"));
             document.getElementById("navApprovals").classList.toggle("hidden",
                 !(hasPerm("handle_approvals") || hasPerm("kick_employees") || hasPerm("modify_stances")));
@@ -7709,6 +8242,10 @@ HTML_TEMPLATE = r"""
 
         async function loadDashboardData() {
             if (uiLocked) return;
+            if (!navigator.onLine) {
+                const restored = await restoreOfflineSnapshot();
+                if (restored) return;
+            }
             try {
                 const res = await apiFetch("/api/data");
                 if (uiLocked) return;
@@ -7729,6 +8266,8 @@ HTML_TEMPLATE = r"""
                 const data = await res.json();
                 const errorBox = document.getElementById("dashboardError");
                 if (errorBox) errorBox.classList.add("hidden");
+                saveOfflineSnapshot(data);
+                paintOfflineBanner(false);
                 noteTaskActivity(data.tasks);
                 if (data.flow) {
                     const flowChanged = JSON.stringify(data.flow) !== JSON.stringify(currentFlow);
@@ -7779,6 +8318,7 @@ HTML_TEMPLATE = r"""
                 if (signature === lastDataSignature) return;
                 lastDataSignature = signature;
                 renderDashboardStats(data.tasks || [], data.history || []);
+                loadWorkflowOverview();
 
                 if (!uiLocked) {
                     cachedTeams = data.teams || cachedTeams;
@@ -7858,6 +8398,10 @@ HTML_TEMPLATE = r"""
             } catch (err) {
                 // A temporary network problem must never break the UI.
                 console.log("Dashboard refresh failed:", err);
+                if (!navigator.onLine || err instanceof TypeError) {
+                    const restored = await restoreOfflineSnapshot();
+                    if (restored) return;
+                }
                 const box = document.getElementById("dashboardError");
                 if (box) {
                     box.textContent = "Could not refresh the dashboard right now. Retrying automatically.";
@@ -7947,6 +8491,29 @@ HTML_TEMPLATE = r"""
 
         function priorityOptions(selected) {
             return ["Low", "Medium", "High"].map(p => `<option value="${p}" ${p === selected ? "selected" : ""}>${p}</option>`).join("");
+        }
+
+        async function loadWorkflowOverview() {
+            const box = document.getElementById("workflowOverview");
+            if (!box || !currentUser || !authToken) return;
+            try {
+                const res = await apiFetch("/api/workflows");
+                if (!res.ok) return;
+                const data = await res.json();
+                const workflows = data.workflows || [];
+                if (!workflows.length) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+                box.classList.remove("hidden");
+                box.innerHTML = workflows.map(wf => `
+                    <div class="dash-recent" style="margin-bottom:10px;">
+                        <h4>Sequential workflow · ${escapeHtml(wf.name)}</h4>
+                        <div style="display:flex;justify-content:space-between;gap:10px;font-size:0.8em;color:var(--subtext);margin-bottom:6px;">
+                            <span>Progress: ${wf.progress}%</span><span>${escapeHtml(wf.status)}</span>
+                        </div>
+                        <div style="display:grid;gap:4px;">
+                            ${(wf.steps || []).map(s => `<div style="font-size:0.8em;color:${s.state === "active" ? "#fff" : "var(--subtext)"};">${s.state === "locked" ? "🔒" : s.state === "completed" ? "✓" : "▶"} Step ${s.position}: ${escapeHtml(s.title)} <span style="opacity:.65;">(${escapeHtml(s.state)})</span></div>`).join("")}
+                        </div>
+                    </div>`).join("");
+            } catch (err) { console.log("Workflow overview failed:", err); }
         }
 
         function renderDashboardStats(tasks, history) {
@@ -8764,6 +9331,195 @@ HTML_TEMPLATE = r"""
             } catch (err) { showToast("Network error. Please try again.", "error"); }
         };
 
+        let schedEmployees = [];
+        let schedTeams = [];
+
+        window.addWorkflowStep = function() {
+            const box = document.getElementById("workflowSteps");
+            if (!box) return;
+            const row = document.createElement("div");
+            row.className = "wf-step";
+            row.style.cssText = "background:var(--input-bg);border:1px solid var(--border-color);border-radius:10px;padding:12px;margin-bottom:10px;";
+            row.innerHTML = `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                    <b class="wf-step-number">Step</b>
+                    <button type="button" onclick="this.closest('.wf-step').remove(); renumberWorkflowSteps();" style="width:auto;padding:4px 10px;font-size:0.72em;background:rgba(220,38,38,0.12);color:#f87171;border:1px solid rgba(220,38,38,0.3);box-shadow:none;">Remove</button>
+                </div>
+                <input type="text" class="wf-step-title" maxlength="200" placeholder="Operation title (e.g. Unlock main entrance)" style="margin:0 0 8px;">
+                <textarea class="wf-step-desc" rows="2" maxlength="4000" placeholder="Instructions and proof required" style="margin:0 0 8px;"></textarea>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                    <select class="wf-step-priority" style="margin:0;"><option>Low</option><option selected>Medium</option><option>High</option></select>
+                    <input type="number" class="wf-step-duration" value="15" min="1" max="1440" placeholder="Minutes" style="margin:0;">
+                </div>`;
+            box.appendChild(row);
+            window.renumberWorkflowSteps();
+        };
+
+        window.renumberWorkflowSteps = function() {
+            document.querySelectorAll("#workflowSteps .wf-step").forEach((row, index) => {
+                const label = row.querySelector(".wf-step-number");
+                if (label) label.textContent = `Step ${index + 1}`;
+            });
+        };
+
+        window.loadScheduling = async function() {
+            if (!hasPerm("assign_tasks")) return;
+            const tzInput = document.getElementById("schedTimezone");
+            const wfTz = document.getElementById("workflowTimezone");
+            const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata";
+            if (tzInput && !tzInput.value) tzInput.value = localTz;
+            if (wfTz && !wfTz.value) wfTz.value = localTz;
+            const today = new Date().toISOString().slice(0, 10);
+            ["schedStartDate", "workflowStartDate"].forEach(id => {
+                const el = document.getElementById(id);
+                if (el && !el.value) el.value = today;
+            });
+            try {
+                const [empRes, teamRes, opsRes, wfRes] = await Promise.all([
+                    apiFetch("/api/admin/employees-list"),
+                    apiFetch("/api/teams"),
+                    apiFetch("/api/scheduled-operations"),
+                    apiFetch("/api/workflows")
+                ]);
+                if (empRes.ok) schedEmployees = (await empRes.json()).employees || [];
+                if (teamRes.ok) schedTeams = (await teamRes.json()).teams || [];
+                const assigneeSelect = document.getElementById("schedAssignee");
+                if (assigneeSelect && assigneeSelect.options.length <= 1) {
+                    assigneeSelect.innerHTML = '<option value="">Select employee or team</option>' +
+                        schedEmployees.map(e => `<option value="person:${escapeHtml(e.email)}">${escapeHtml(e.name)}</option>`).join("") +
+                        schedTeams.map(t => `<option value="team:${t.id}">Team: ${escapeHtml(t.name)}</option>`).join("");
+                }
+                const wfSelect = document.getElementById("workflowAssignee");
+                if (wfSelect && wfSelect.options.length <= 1) {
+                    wfSelect.innerHTML = '<option value="">Select employee</option>' +
+                        schedEmployees.map(e => `<option value="${escapeHtml(e.email)}">${escapeHtml(e.name)}</option>`).join("");
+                }
+                if (opsRes.ok) renderScheduledOperations((await opsRes.json()).operations || []);
+                if (wfRes.ok) renderWorkflows((await wfRes.json()).workflows || []);
+                if (!document.querySelector("#workflowSteps .wf-step")) addWorkflowStep();
+            } catch (err) { console.log("Scheduling load failed:", err); }
+        };
+
+        function renderScheduledOperations(operations) {
+            const box = document.getElementById("scheduledOpList");
+            if (!box) return;
+            if (!operations.length) {
+                box.innerHTML = '<span style="color:var(--subtext);font-size:0.84em;">No scheduled operations yet.</span>';
+                return;
+            }
+            box.innerHTML = operations.map(op => `
+                <div style="padding:10px 0;border-bottom:1px solid var(--border-color);display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap;">
+                    <div>
+                        <b>${escapeHtml(op.title)}</b>
+                        <div style="font-size:0.78em;color:var(--subtext);">${escapeHtml(op.schedule_kind)} · ${op.next_run_display ? "next " + escapeHtml(op.next_run_display) : "finished"} · ${escapeHtml(op.timezone)} · ${op.notification ? "notify" : "no notification"}</div>
+                    </div>
+                    <button type="button" onclick="deleteScheduledOperation(${op.id})" style="width:auto;padding:5px 10px;font-size:0.74em;background:rgba(220,38,38,0.12);color:#f87171;border:1px solid rgba(220,38,38,0.3);box-shadow:none;">Delete</button>
+                </div>`).join("");
+        }
+
+        function renderWorkflows(workflows) {
+            const box = document.getElementById("workflowList");
+            if (!box) return;
+            if (!workflows.length) {
+                box.innerHTML = '<span style="color:var(--subtext);font-size:0.84em;">No workflows yet.</span>';
+                return;
+            }
+            box.innerHTML = workflows.map(wf => `
+                <div style="padding:12px 0;border-bottom:1px solid var(--border-color);">
+                    <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                        <div><b>${escapeHtml(wf.name)}</b> <span style="font-size:0.78em;color:var(--subtext);">· ${wf.progress}% · ${escapeHtml(wf.status)}</span></div>
+                        ${wf.status === "active" ? `<button type="button" onclick="overrideWorkflow(${wf.id})" style="width:auto;padding:5px 10px;font-size:0.74em;background:var(--input-bg);border:1px solid var(--border-color);box-shadow:none;">Override current step</button>` : ""}
+                    </div>
+                    <div style="margin-top:7px;display:grid;gap:4px;">
+                        ${(wf.steps || []).map(s => `<div style="font-size:0.78em;color:${s.state === "active" ? "#fff" : "var(--subtext)"};">${s.state === "locked" ? "🔒" : s.state === "completed" ? "✓" : "▶"} Step ${s.position}: ${escapeHtml(s.title)} <span style="opacity:.65;">(${escapeHtml(s.state)})</span></div>`).join("")}
+                    </div>
+                </div>`).join("");
+        }
+
+        window.createScheduledOperation = async function() {
+            const picked = document.getElementById("schedAssignee").value;
+            const isTeam = picked.startsWith("team:");
+            const body = {
+                title: document.getElementById("schedTitle").value.trim(),
+                description: document.getElementById("schedDescription").value.trim(),
+                assigned_to: isTeam ? "" : picked.replace("person:", ""),
+                team_id: isTeam ? Number(picked.slice(5)) : null,
+                priority: document.getElementById("schedPriority").value,
+                schedule_kind: document.getElementById("schedKind").value,
+                start_date: document.getElementById("schedStartDate").value,
+                run_time: document.getElementById("schedRunTime").value,
+                timezone: document.getElementById("schedTimezone").value.trim(),
+                weekdays: document.getElementById("schedWeekdays").value.trim(),
+                duration_minutes: Number(document.getElementById("schedDuration").value || 15),
+                notification: document.getElementById("schedNotify").checked
+            };
+            if (!body.title || !picked) { showToast("Add a title and choose an employee or team.", "error"); return; }
+            try {
+                const res = await apiFetch("/api/scheduled-operations", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not create schedule.", "error"); return; }
+                showToast("Scheduled operation created.");
+                document.getElementById("schedTitle").value = "";
+                document.getElementById("schedDescription").value = "";
+                loadScheduling();
+            } catch (err) { showToast("Network error. Please try again.", "error"); }
+        };
+
+        window.deleteScheduledOperation = async function(id) {
+            if (!confirm("Delete this scheduled operation? Already-generated tasks remain.")) return;
+            try {
+                const res = await apiFetch("/api/scheduled-operations/delete", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id})});
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not delete schedule.", "error"); return; }
+                loadScheduling();
+            } catch (err) { showToast("Network error. Please try again.", "error"); }
+        };
+
+        window.createWorkflow = async function() {
+            const steps = [];
+            document.querySelectorAll("#workflowSteps .wf-step").forEach(row => {
+                steps.push({
+                    title: row.querySelector(".wf-step-title").value.trim(),
+                    description: row.querySelector(".wf-step-desc").value.trim(),
+                    priority: row.querySelector(".wf-step-priority").value,
+                    duration_minutes: Number(row.querySelector(".wf-step-duration").value || 15)
+                });
+            });
+            const body = {
+                name: document.getElementById("workflowName").value.trim(),
+                assigned_to: document.getElementById("workflowAssignee").value,
+                start_date: document.getElementById("workflowStartDate").value,
+                run_time: document.getElementById("workflowRunTime").value,
+                timezone: document.getElementById("workflowTimezone").value.trim(),
+                schedule_kind: document.getElementById("workflowKind").value,
+                weekdays: document.getElementById("workflowWeekdays").value.trim(),
+                steps
+            };
+            if (!body.name || !body.assigned_to || !steps.length || steps.some(s => !s.title)) {
+                showToast("Add a workflow name, employee and a title for every step.", "error"); return;
+            }
+            try {
+                const res = await apiFetch("/api/workflows", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not create workflow.", "error"); return; }
+                showToast("Sequential workflow created.");
+                document.getElementById("workflowName").value = "";
+                document.getElementById("workflowSteps").innerHTML = "";
+                loadScheduling();
+            } catch (err) { showToast("Network error. Please try again.", "error"); }
+        };
+
+        window.overrideWorkflow = async function(workflowId) {
+            if (!confirm("Mark the current workflow step as completed and unlock the next step?")) return;
+            try {
+                const res = await apiFetch("/api/workflows/override", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({workflow_id: workflowId})});
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(data.error || "Could not override workflow.", "error"); return; }
+                showToast("Workflow advanced.");
+                loadScheduling();
+            } catch (err) { showToast("Network error. Please try again.", "error"); }
+        };
+
         window.reviewLeave = async function(leaveId, status) {
             try {
                 const res = await apiFetch(`/api/hr/leave/${leaveId}/review`, {
@@ -8789,6 +9545,32 @@ HTML_TEMPLATE = r"""
 # ---------------------------------------------------------------------------
 # Public pages
 # ---------------------------------------------------------------------------
+@app.route("/api/public-stats")
+def public_stats():
+    """Aggregated public activity. Show real values only after the threshold."""
+    with get_db() as conn:
+        registered = int(conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"] or 0)
+        if registered >= REAL_STATISTICS_THRESHOLD:
+            countries = int(conn.execute(
+                "SELECT COUNT(DISTINCT country) AS c FROM users WHERE country != ''"
+            ).fetchone()["c"] or 0)
+            return jsonify({
+                "simulated": False,
+                "registered": registered,
+                "countries": countries,
+                "threshold": REAL_STATISTICS_THRESHOLD,
+                "label": "Live aggregated activity from registered Tasko workspaces.",
+            })
+    return jsonify({
+        "simulated": True,
+        "registered": None,
+        "countries": None,
+        "threshold": REAL_STATISTICS_THRESHOLD,
+        "simulation": SIMULATED_ACTIVITY,
+        "label": "Illustrative simulated activity while Tasko is growing. These are not live registration counts.",
+    })
+
+
 @app.route("/")
 def landing_page():
     return render_template("landing.html", christmas=CHRISTMAS_OFFER)
@@ -9803,7 +10585,7 @@ def admin_commands():
         notice_class = "err"
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT * FROM system_notifications ORDER BY id DESC LIMIT 100"
+            "SELECT * FROM system_notifications WHERE recipient_email = '' ORDER BY id DESC LIMIT 100"
         ).fetchall()
         total = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"] or 0
         approved = conn.execute(
@@ -9933,8 +10715,13 @@ def api_notifications_count():
         return jsonify({"error": "Account pending approval."}), 403
     with get_db() as conn:
         unread = _unread_notification_count(conn, user)
+        audience = _notification_audience(user["role"])
         latest = conn.execute(
-            "SELECT MAX(id) AS latest FROM system_notifications WHERE recalled_at IS NULL"
+            "SELECT MAX(n.id) AS latest FROM system_notifications n WHERE n.recalled_at IS NULL AND ("
+            "  (n.recipient_email = '' AND n.audience IN ('all', ?)) "
+            "  OR (n.recipient_email = ? AND n.company_id = ?)"
+            ")",
+            (audience, user["email"], str(user["company_id"]))
         ).fetchone()["latest"] or 0
     return jsonify({"success": True, "unread_count": unread, "latest_id": int(latest)})
 
@@ -9952,8 +10739,10 @@ def api_notification_read():
     with get_db() as conn:
         visible = conn.execute(
             "SELECT id FROM system_notifications "
-            "WHERE id = ? AND recalled_at IS NULL AND audience IN ('all', ?)",
-            (notification_id, audience)
+            "WHERE id = ? AND recalled_at IS NULL AND ("
+            "  (recipient_email = '' AND audience IN ('all', ?)) "
+            "  OR (recipient_email = ? AND company_id = ?))",
+            (notification_id, audience, user["email"], str(user["company_id"]))
         ).fetchone()
         if not visible:
             return jsonify({"error": "Notification not found."}), 404
@@ -9978,8 +10767,10 @@ def api_notifications_read_all():
         conn.execute(
             "INSERT OR IGNORE INTO notification_reads (user_email, notification_id, read_at) "
             "SELECT ?, id, ? FROM system_notifications "
-            "WHERE recalled_at IS NULL AND audience IN ('all', ?)",
-            (user["email"], now_ts, audience)
+            "WHERE recalled_at IS NULL AND ("
+            "  (recipient_email = '' AND audience IN ('all', ?)) "
+            "  OR (recipient_email = ? AND company_id = ?))",
+            (user["email"], now_ts, audience, user["email"], str(user["company_id"]))
         )
     return jsonify({"success": True, "unread_count": 0})
 
@@ -11186,6 +11977,9 @@ def update_task_status():
                 (new_status, task_id)
             )
         log_history(conn, user["company_id"], f"Task '{task['title']}' status manually overridden to {new_status} by {user['name']}")
+        if new_status == "Completed" and task["workflow_id"]:
+            updated_task = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            advance_workflow(conn, updated_task, manual=True)
     return jsonify({"success": True})
 
 
@@ -11492,6 +12286,9 @@ def verify_proof():
         log_history(conn, user["company_id"],
                     f"AI verified task '{task['title']}' for {task['assigned_to']}: {status}"
                     + (" (needs human review)" if needs_review else ""))
+        if status == "Completed" and task["workflow_id"]:
+            updated_task = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            advance_workflow(conn, updated_task, manual=False)
     return jsonify({"success": True, "status": status, "comment": ai_comment,
                     "confidence": confidence, "needs_review": needs_review})
 
@@ -12448,6 +13245,296 @@ def delete_team():
 
 
 # ---------------------------------------------------------------------------
+# Scheduled operations (backend scheduler, no browser timers)
+# ---------------------------------------------------------------------------
+def _serialize_schedule(row):
+    try:
+        tz = _schedule_timezone(row["timezone"])
+        next_display = (datetime.datetime.fromtimestamp(int(row["next_run_at"]), tz).strftime("%d %b %Y, %H:%M")
+                        if row["next_run_at"] else "")
+    except Exception:
+        next_display = ""
+    return {
+        "id": row["id"], "title": row["title"], "description": row["description"],
+        "assigned_to": row["assigned_to"], "team_id": row["team_id"], "priority": row["priority"],
+        "schedule_kind": row["schedule_kind"], "start_date": row["start_date"], "run_time": row["run_time"],
+        "timezone": row["timezone"], "weekdays": row["weekdays"],
+        "duration_minutes": row["duration_minutes"], "notification": bool(row["notification"]),
+        "next_run_at": row["next_run_at"], "next_run_display": next_display,
+        "last_run_at": row["last_run_at"], "active": bool(row["active"]), "created_by": row["created_by"],
+    }
+
+
+@app.route("/api/scheduled-operations", methods=["GET", "POST"])
+@require_auth
+def scheduled_operations():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    if not has_permission(user, "assign_tasks"):
+        return jsonify({"error": "Only workspace administrators can manage scheduled operations."}), 403
+    company_id = str(user["company_id"])
+    if request.method == "GET":
+        with get_db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM scheduled_operations WHERE company_id = ? ORDER BY id DESC",
+                (company_id,)
+            ).fetchall()
+        return jsonify({"operations": [_serialize_schedule(r) for r in rows]})
+
+    data = get_body()
+    title = clean_text(data.get("title"), 200)
+    description = clean_text(data.get("description"), 4000)
+    priority = data.get("priority", "Medium")
+    kind = str(data.get("schedule_kind") or "once").strip().lower()
+    start_date = clean_text(data.get("start_date"), 10)
+    run_time = clean_text(data.get("run_time"), 5)
+    timezone_name = clean_text(data.get("timezone"), 60) or APP_TIMEZONE_NAME
+    duration_minutes = parse_int(data.get("duration_minutes")) or 15
+    team_id = parse_int(data.get("team_id"))
+    assigned_to = clean_text(data.get("assigned_to"), 254).lower()
+    notification = 1 if data.get("notification", True) else 0
+    weekdays_raw = data.get("weekdays", "")
+    if isinstance(weekdays_raw, list):
+        weekdays = ",".join(str(int(x)) for x in weekdays_raw if str(x).isdigit() and 0 <= int(x) <= 6)
+    else:
+        weekdays = ",".join(part.strip() for part in str(weekdays_raw).split(",")
+                            if part.strip().isdigit() and 0 <= int(part.strip()) <= 6)
+    if not title:
+        return jsonify({"error": "Operation title is required."}), 400
+    if priority not in VALID_PRIORITIES:
+        return jsonify({"error": "Invalid priority."}), 400
+    if kind not in ("once", "daily", "weekly", "custom"):
+        return jsonify({"error": "Schedule must be once, daily, weekly or custom."}), 400
+    try:
+        datetime.date.fromisoformat(start_date)
+        _parse_hhmm(run_time)
+        _schedule_timezone(timezone_name)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if kind in ("weekly", "custom") and not weekdays:
+        return jsonify({"error": "Choose at least one weekday for this schedule."}), 400
+    if duration_minutes < 1 or duration_minutes > 1440:
+        return jsonify({"error": "Deadline window must be between 1 and 1440 minutes."}), 400
+
+    with get_db() as conn:
+        if team_id:
+            team = conn.execute("SELECT * FROM teams WHERE id = ? AND company_id = ?", (team_id, company_id)).fetchone()
+            if not team:
+                return jsonify({"error": "Team not found."}), 404
+            has_member = conn.execute(
+                "SELECT 1 FROM team_members m JOIN users u ON u.email = m.employee_email "
+                "WHERE m.team_id = ? AND m.company_id = ? AND u.status = 'Approved' LIMIT 1",
+                (team_id, company_id)
+            ).fetchone()
+            if not has_member:
+                return jsonify({"error": "That team has no approved members."}), 400
+            assigned_to = ""
+        elif assigned_to:
+            if not conn.execute(
+                "SELECT 1 FROM users WHERE email = ? AND company_id = ? AND status = 'Approved'",
+                (assigned_to, company_id)
+            ).fetchone():
+                return jsonify({"error": "Choose an approved employee."}), 400
+        else:
+            return jsonify({"error": "Choose an employee or team."}), 400
+        definition = {
+            "schedule_kind": kind, "start_date": start_date, "run_time": run_time,
+            "timezone": timezone_name, "weekdays": weekdays,
+        }
+        try:
+            next_run = _compute_schedule_next(
+                definition,
+                reference_ts=(0 if kind == "once" else int(time.time()))
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        operation_id = conn.execute(
+            "INSERT INTO scheduled_operations (company_id, title, description, assigned_to, team_id, priority, "
+            "schedule_kind, start_date, run_time, timezone, weekdays, duration_minutes, notification, "
+            "next_run_at, active, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            (company_id, title, description, assigned_to, team_id or None, priority, kind, start_date, run_time,
+             timezone_name, weekdays, duration_minutes, notification, next_run, user["email"], int(time.time()))
+        ).lastrowid
+        log_history(conn, company_id,
+                    f"Scheduled operation '{title}' created by {user['name']} ({kind}, {run_time} {timezone_name})")
+    return jsonify({"success": True, "id": operation_id, "next_run_at": next_run})
+
+
+@app.route("/api/scheduled-operations/delete", methods=["POST"])
+@require_auth
+def delete_scheduled_operation():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    if not has_permission(user, "assign_tasks"):
+        return jsonify({"error": "Only workspace administrators can manage scheduled operations."}), 403
+    operation_id = parse_int(get_body().get("id"))
+    if operation_id is None:
+        return jsonify({"error": "Invalid scheduled operation."}), 400
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM scheduled_operations WHERE id = ? AND company_id = ?",
+            (operation_id, str(user["company_id"]))
+        ).fetchone()
+        if not row:
+            return jsonify({"error": "Scheduled operation not found."}), 404
+        conn.execute("DELETE FROM scheduled_operations WHERE id = ? AND company_id = ?",
+                     (operation_id, str(user["company_id"])))
+        conn.execute("DELETE FROM scheduled_occurrences WHERE schedule_id = ? AND company_id = ?",
+                     (operation_id, str(user["company_id"])))
+        log_history(conn, user["company_id"],
+                    f"Scheduled operation '{row['title']}' deleted by {user['name']}")
+    return jsonify({"success": True})
+
+
+# ---------------------------------------------------------------------------
+# Sequential workflows
+# ---------------------------------------------------------------------------
+def _serialize_workflow(conn, row, user):
+    steps = conn.execute(
+        "SELECT * FROM workflow_steps WHERE workflow_id = ? AND company_id = ? ORDER BY position",
+        (row["id"], row["company_id"])
+    ).fetchall()
+    completed = 0
+    payload_steps = []
+    for step in steps:
+        if row["status"] == "completed" or step["position"] < (row["current_position"] or 0):
+            state = "completed"
+            completed += 1
+        elif step["position"] == (row["current_position"] or 0) and row["status"] == "active":
+            state = "active"
+        else:
+            state = "locked"
+        payload_steps.append({
+            "id": step["id"], "position": step["position"], "title": step["title"],
+            "description": step["description"], "priority": step["priority"],
+            "duration_minutes": step["duration_minutes"], "state": state,
+            "task_id": row["current_task_id"] if state == "active" else None,
+        })
+    total = len(steps) or 1
+    return {
+        "id": row["id"], "name": row["name"], "assigned_to": row["assigned_to"],
+        "timezone": row["timezone"], "start_date": row["start_date"], "run_time": row["run_time"],
+        "schedule_kind": row["schedule_kind"], "weekdays": row["weekdays"],
+        "status": row["status"], "current_position": row["current_position"] or 0,
+        "current_task_id": row["current_task_id"], "progress": round((completed / total) * 100),
+        "steps": payload_steps, "next_run_at": row["next_run_at"],
+    }
+
+
+@app.route("/api/workflows", methods=["GET", "POST"])
+@require_auth
+def workflows_api():
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    company_id = str(user["company_id"])
+    can_manage = has_permission(user, "assign_tasks")
+    if request.method == "GET":
+        with get_db() as conn:
+            if can_manage:
+                rows = conn.execute("SELECT * FROM workflows WHERE company_id = ? ORDER BY id DESC", (company_id,)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM workflows WHERE company_id = ? AND assigned_to = ? ORDER BY id DESC",
+                                    (company_id, user["email"])).fetchall()
+            return jsonify({"workflows": [_serialize_workflow(conn, r, user) for r in rows]})
+    if not can_manage:
+        return jsonify({"error": "Only workspace administrators can create workflows."}), 403
+    data = get_body()
+    name = clean_text(data.get("name"), 160)
+    assigned_to = clean_text(data.get("assigned_to"), 254).lower()
+    timezone_name = clean_text(data.get("timezone"), 60) or APP_TIMEZONE_NAME
+    start_date = clean_text(data.get("start_date"), 10)
+    run_time = clean_text(data.get("run_time"), 5)
+    kind = str(data.get("schedule_kind") or "once").strip().lower()
+    weekdays_raw = data.get("weekdays", "")
+    weekdays = ",".join(str(int(x)) for x in weekdays_raw if str(x).isdigit() and 0 <= int(x) <= 6) if isinstance(weekdays_raw, list) else ",".join(
+        p.strip() for p in str(weekdays_raw).split(",") if p.strip().isdigit() and 0 <= int(p.strip()) <= 6
+    )
+    steps = data.get("steps")
+    if not name or not assigned_to:
+        return jsonify({"error": "Workflow name and assigned employee are required."}), 400
+    if not isinstance(steps, list) or not (1 <= len(steps) <= 50):
+        return jsonify({"error": "Add between 1 and 50 workflow steps."}), 400
+    if kind not in ("once", "daily", "weekly", "custom"):
+        return jsonify({"error": "Invalid workflow schedule."}), 400
+    try:
+        datetime.date.fromisoformat(start_date)
+        _parse_hhmm(run_time)
+        _schedule_timezone(timezone_name)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if kind in ("weekly", "custom") and not weekdays:
+        return jsonify({"error": "Choose at least one weekday."}), 400
+    with get_db() as conn:
+        if not conn.execute("SELECT 1 FROM users WHERE email = ? AND company_id = ? AND status = 'Approved'",
+                            (assigned_to, company_id)).fetchone():
+            return jsonify({"error": "Choose an approved employee."}), 400
+        clean_steps = []
+        for index, raw in enumerate(steps, 1):
+            if not isinstance(raw, dict):
+                return jsonify({"error": "Invalid workflow step."}), 400
+            title = clean_text(raw.get("title"), 200)
+            if not title:
+                return jsonify({"error": f"Step {index} needs a title."}), 400
+            duration = parse_int(raw.get("duration_minutes")) or 15
+            if duration < 1 or duration > 1440:
+                return jsonify({"error": f"Step {index} deadline window must be 1-1440 minutes."}), 400
+            clean_steps.append((index, title, clean_text(raw.get("description"), 4000),
+                                raw.get("priority") if raw.get("priority") in VALID_PRIORITIES else "Medium", duration))
+        definition = {"schedule_kind": kind, "start_date": start_date, "run_time": run_time,
+                      "timezone": timezone_name, "weekdays": weekdays}
+        next_run = _compute_schedule_next(definition, reference_ts=(0 if kind == "once" else int(time.time())))
+        workflow_id = conn.execute(
+            "INSERT INTO workflows (company_id, name, assigned_to, timezone, start_date, run_time, schedule_kind, "
+            "weekdays, created_by, created_at, next_run_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled')",
+            (company_id, name, assigned_to, timezone_name, start_date, run_time, kind, weekdays,
+             user["email"], int(time.time()), next_run)
+        ).lastrowid
+        for position, title, desc, priority, duration in clean_steps:
+            conn.execute(
+                "INSERT INTO workflow_steps (workflow_id, company_id, position, title, description, priority, "
+                "duration_minutes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (workflow_id, company_id, position, title, desc, priority, duration, int(time.time()))
+            )
+        log_history(conn, company_id, f"Workflow '{name}' created with {len(clean_steps)} sequential steps by {user['name']}")
+    return jsonify({"success": True, "id": workflow_id, "next_run_at": next_run})
+
+
+@app.route("/api/workflows/override", methods=["POST"])
+@require_auth
+def override_workflow():
+    user = request.current_user
+    if user["status"] != "Approved" or not has_permission(user, "assign_tasks"):
+        return jsonify({"error": "Only workspace administrators can override a workflow."}), 403
+    workflow_id = parse_int(get_body().get("workflow_id"))
+    if workflow_id is None:
+        return jsonify({"error": "Invalid workflow."}), 400
+    with get_db() as conn:
+        workflow = conn.execute("SELECT * FROM workflows WHERE id = ? AND company_id = ?",
+                                (workflow_id, str(user["company_id"]))).fetchone()
+        if not workflow:
+            return jsonify({"error": "Workflow not found."}), 404
+        if not workflow["current_task_id"]:
+            return jsonify({"error": "This workflow has no active operation to override."}), 400
+        task = conn.execute("SELECT * FROM tasks WHERE id = ? AND company_id = ?",
+                            (workflow["current_task_id"], str(user["company_id"]))).fetchone()
+        if not task:
+            return jsonify({"error": "Current operation not found."}), 404
+        conn.execute(
+            "UPDATE tasks SET status = 'Completed', ai_needs_review = 0, completed_at = ?, "
+            "ai_comment = COALESCE(ai_comment, '') || ' Manually overridden by ' || ? WHERE id = ?",
+            (now_local().strftime("%Y-%m-%d %H:%M"), user["name"], task["id"])
+        )
+        updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task["id"],)).fetchone()
+        advance_workflow(conn, updated, manual=True)
+        log_history(conn, user["company_id"],
+                    f"Workflow '{workflow['name']}' current step manually overridden by {user['name']}")
+    return jsonify({"success": True})
+
+
+# ---------------------------------------------------------------------------
 # Flow plan: status, employee requests and PayU checkout/webhooks
 # ---------------------------------------------------------------------------
 # A CEO starts a checkout (priced and hashed on the server), pays on PayU's hosted
@@ -13268,8 +14355,10 @@ def phone_remove():
 
 if __name__ == "__main__":
     # Only used when you run `python Tasko.py` on your own computer. On Railway, gunicorn runs the app.
+    _start_scheduler()
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
 else:
     # Runs once per worker at import; cheap no-op after the first pass.
     backfill_proof_fingerprints()
+    _start_scheduler()

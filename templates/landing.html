@@ -748,6 +748,30 @@
         @keyframes xmasFall { to { transform: translate3d(var(--drift, 20px), 112vh, 0) rotate(360deg); } }
         @media (prefers-reduced-motion: reduce) { .xmas-snow { display: none; } }
         @media (max-width: 700px) { .xmas-banner { align-items: flex-start; } .xmas-banner .xmas-cta { margin-top: 2px; } }
+
+        /* Global activity */
+        .activity-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; max-width: 760px; margin: 0 0 18px; }
+        .activity-card { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 16px; padding: 22px; }
+        .activity-card .activity-label { color: var(--subtext); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+        .activity-card .activity-value { color: #fff7e8; font-size: clamp(2rem, 5vw, 3rem); font-weight: 700; letter-spacing: -0.04em; line-height: 1.1; margin: 10px 0 6px; font-variant-numeric: tabular-nums; transition: opacity 0.25s ease; }
+        .activity-card .activity-value.is-updating { opacity: 0.55; }
+        .activity-card .activity-sub { color: var(--subtext); font-size: 0.78rem; }
+        .activity-live { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: #c9d5cb; font-size: 0.78rem; }
+        .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #34d399; box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.5); animation: livePulse 2.4s ease-out infinite; }
+        .live-label { color: #86efac; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+        @keyframes livePulse { 0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.45); } 70% { box-shadow: 0 0 0 8px rgba(52, 211, 153, 0); } 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); } }
+        @media (max-width: 620px) { .activity-grid { grid-template-columns: 1fr; } }
+
+        /* Download centre */
+        .download-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+        .download-card { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 16px; padding: 18px; display: flex; flex-direction: column; gap: 8px; }
+        .download-card .platform { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #e6bd73; }
+        .download-card h3 { margin: 0; font-size: 1.05rem; color: var(--text-color); }
+        .download-card p { margin: 0; color: var(--subtext); font-size: 0.8rem; line-height: 1.55; }
+        .download-card .download-status { margin-top: auto; padding-top: 10px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #a8b7ac; }
+        .download-note { margin-top: 16px; padding: 13px 16px; border: 1px solid rgba(230, 189, 115, 0.25); border-radius: 12px; color: #c9d5cb; font-size: 0.8rem; line-height: 1.6; background: rgba(6, 44, 29, 0.38); }
+        @media (max-width: 900px) { .download-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        @media (max-width: 520px) { .download-grid { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body class="christmas-theme">
@@ -957,6 +981,33 @@
             </div>
         </section>
 
+        <section id="activity">
+            <div class="eyebrow reveal">Global Activity</div>
+            <h2 class="section-title reveal">Built for teams everywhere.</h2>
+            <p class="reveal" style="color:var(--subtext); max-width:720px; margin:-8px 0 22px;">
+                Tasko is still growing. Until the workspace reaches 1,000 genuine registered accounts,
+                this section shows a bounded illustrative simulation. At 1,000 accounts it automatically
+                switches to real aggregated stats from our database.
+            </p>
+            <div class="activity-grid reveal">
+                <div class="activity-card">
+                    <div class="activity-label">People Registered</div>
+                    <div class="activity-value" id="activityRegistered">2,140+</div>
+                    <div class="activity-sub" id="activityRegisteredSub">Illustrative simulated value</div>
+                </div>
+                <div class="activity-card">
+                    <div class="activity-label">Global Reach</div>
+                    <div class="activity-value" id="activityCountries">9</div>
+                    <div class="activity-sub" id="activityCountriesSub">Illustrative simulated countries</div>
+                </div>
+            </div>
+            <div class="activity-live reveal">
+                <span class="live-dot" aria-hidden="true"></span>
+                <span class="live-label" id="activityMode">SIMULATED</span>
+                <span id="activityNote">Illustrative activity, not live registration counts.</span>
+            </div>
+        </section>
+
         <section id="stories">
             <div class="eyebrow reveal">Operational scenario</div>
             <h2 class="section-title reveal">A 10-person studio, one week with Tasko.</h2>
@@ -1070,6 +1121,45 @@
                 <a href="/app" class="creator-cta">Enter the Tasko workspace →</a>
             </div>
         </section>
+        <section id="downloads">
+            <div class="eyebrow reveal">Applications</div>
+            <h2 class="section-title reveal">Tasko Goes Wherever You Work.</h2>
+            <p class="reveal" style="color:var(--subtext); max-width:700px; margin:-8px 0 22px;">
+                One intelligent workspace. Every device. Native installers are in preparation; download buttons
+                will appear here only when a verified package is available.
+            </p>
+            <div class="download-grid reveal">
+                <div class="download-card">
+                    <span class="platform">Windows Desktop</span>
+                    <h3>Tasko for Windows</h3>
+                    <p>Native Tauri desktop window, secure session and desktop notifications.</p>
+                    <span class="download-status">Installer coming soon</span>
+                </div>
+                <div class="download-card">
+                    <span class="platform">macOS Desktop</span>
+                    <h3>Tasko for macOS</h3>
+                    <p>Native macOS experience prepared for Developer ID signing and notarisation.</p>
+                    <span class="download-status">Installer coming soon</span>
+                </div>
+                <div class="download-card">
+                    <span class="platform">Android</span>
+                    <h3>Tasko for Android</h3>
+                    <p>Capacitor build with camera, gallery uploads, notifications and offline support.</p>
+                    <span class="download-status">APK coming soon</span>
+                </div>
+                <div class="download-card">
+                    <span class="platform">iOS</span>
+                    <h3>Tasko for iPhone</h3>
+                    <p>Capacitor iOS project prepared for App Store distribution.</p>
+                    <span class="download-status">App Store coming soon</span>
+                </div>
+            </div>
+            <div class="download-note reveal">
+                <b>Available today:</b> Tasko is installable as a Progressive Web App on Windows, macOS, Android
+                and iOS. Open <a href="/app" style="color:#e6bd73;">the workspace</a>, then choose
+                <b>Settings → Appearance → Install Tasko</b>. On iPhone/iPad, use Safari → Share → Add to Home Screen.
+            </div>
+        </section>
     </main>
 
     <footer>
@@ -1081,6 +1171,7 @@
             <a href="/terms" style="color:#7c89f5;">Terms of Service</a>
             &nbsp;·&nbsp; <a href="/privacy" style="color:#7c89f5;">Privacy Policy</a>
             &nbsp;·&nbsp; <a href="/refund" style="color:#7c89f5;">Refunds &amp; Cancellations</a>
+            &nbsp;·&nbsp; <a href="#downloads" style="color:#7c89f5;">Downloads</a>
         </div>
     </footer>
 
@@ -1185,6 +1276,84 @@
                 flake.style.setProperty("--drift", (Math.random() * 80 - 40) + "px");
                 snow.appendChild(flake);
             }
+        })();
+        (function () {
+            const regEl = document.getElementById("activityRegistered");
+            const countriesEl = document.getElementById("activityCountries");
+            const subReg = document.getElementById("activityRegisteredSub");
+            const subCountries = document.getElementById("activityCountriesSub");
+            const modeEl = document.getElementById("activityMode");
+            const noteEl = document.getElementById("activityNote");
+            if (!regEl || !countriesEl) return;
+            const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            let state = { registered: 2140, countries: 9, simulated: true, bounds: null };
+
+            const animateValue = (el, from, to, suffix) => {
+                if (!el) return;
+                if (reduce) { el.textContent = `${to.toLocaleString("en-IN")}${suffix || ""}`; return; }
+                const start = performance.now();
+                const duration = 700;
+                const tick = (now) => {
+                    const p = Math.min(1, (now - start) / duration);
+                    const eased = 1 - Math.pow(1 - p, 3);
+                    const value = Math.round(from + (to - from) * eased);
+                    el.textContent = `${value.toLocaleString("en-IN")}${suffix || ""}`;
+                    if (p < 1) requestAnimationFrame(tick);
+                };
+                requestAnimationFrame(tick);
+            };
+
+            const setSimulatedLabel = () => {
+                if (modeEl) modeEl.textContent = "SIMULATED";
+                if (noteEl) noteEl.textContent = "Illustrative activity, not live registration counts. Switches to real aggregated stats at 1,000 accounts.";
+                if (subReg) subReg.textContent = "Illustrative simulated value";
+                if (subCountries) subCountries.textContent = "Illustrative simulated countries";
+            };
+
+            const drift = () => {
+                if (!state.simulated || !state.bounds) return;
+                const year = new Date().getFullYear();
+                const registered = Math.max(state.bounds.registered_min, Math.min(state.bounds.registered_max,
+                    state.registered + Math.round((Math.random() - 0.5) * 16)));
+                const countries = Math.max(state.bounds.countries_min, Math.min(state.bounds.countries_max,
+                    state.countries + (Math.random() > 0.72 ? (Math.random() > 0.5 ? 1 : -1) : 0)));
+                animateValue(regEl, state.registered, registered, "+");
+                animateValue(countriesEl, state.countries, countries, "");
+                state.registered = registered;
+                state.countries = countries;
+            };
+
+            fetch("/api/public-stats", { cache: "no-store" })
+                .then(r => r.ok ? r.json() : Promise.reject(new Error("stats unavailable")))
+                .then(data => {
+                    if (data.simulated) {
+                        const sim = data.simulation || {};
+                        state.bounds = {
+                            registered_min: Number(sim.registered_min || 1980),
+                            registered_max: Number(sim.registered_max || 2360),
+                            countries_min: Number(sim.countries_min || 7),
+                            countries_max: Number(sim.countries_max || 11)
+                        };
+                        state.registered = Number(sim.registered_start || 2140);
+                        state.countries = Number(sim.countries_start || 9);
+                        state.simulated = true;
+                        setSimulatedLabel();
+                        animateValue(regEl, 0, state.registered, "+");
+                        animateValue(countriesEl, 0, state.countries, "");
+                        if (!reduce) setInterval(drift, 8500);
+                    } else {
+                        state.simulated = false;
+                        state.registered = Number(data.registered || 0);
+                        state.countries = Number(data.countries || 0);
+                        if (modeEl) modeEl.textContent = "LIVE";
+                        if (noteEl) noteEl.textContent = data.label || "Live aggregated activity from registered Tasko workspaces.";
+                        if (subReg) subReg.textContent = "Registered accounts";
+                        if (subCountries) subCountries.textContent = "Countries represented in reliable profile data";
+                        animateValue(regEl, 0, state.registered, "");
+                        animateValue(countriesEl, 0, state.countries, "");
+                    }
+                })
+                .catch(() => { setSimulatedLabel(); });
         })();
     </script>
 </body>
