@@ -212,6 +212,11 @@ def test_landing_and_app_pages(client):
                    'id="flowChristmasBanner"', "TASKO_CHRISTMAS_OFFER", "christmasPriceHtml",
                    "Christmas Special"):
         assert marker in app_page, marker
+    assert 'id="workflowBuilderCard"' in app_page
+    assert 'id="scheduledOpList"' in app_page
+    assert 'id="schedulingSection"' not in app_page
+    assert 'id="navScheduling"' not in app_page
+    assert app_page.index('id="workflowBuilderCard"') < app_page.index('id="approvalsSection"')
     demo = client.get("/demo")
     assert demo.status_code == 200
     assert "Interactive demo" in demo.get_data(as_text=True)

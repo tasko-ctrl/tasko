@@ -4046,7 +4046,6 @@ HTML_TEMPLATE = r"""
                 <button type="button" id="navTasks" class="nav-item active" onclick="switchSection('tasksSection', this)">Assigned Operations</button>
                 <button type="button" class="nav-item" onclick="switchSection('routinesSection', this)">Daily Routines</button>
                 <button type="button" id="navAssign" class="nav-item ceo-only hidden" onclick="switchSection('assignSection', this)">Assign Task</button>
-                <button type="button" id="navScheduling" class="nav-item hidden" onclick="switchSection('schedulingSection', this)">Sequential Operations</button>
                 <button type="button" id="navRoutinesConfig" class="nav-item ceo-only hidden" onclick="switchSection('routinesConfigSection', this)">Set Daily Routines <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
                 <button type="button" id="navApprovals" class="nav-item ceo-only hidden" onclick="switchSection('approvalsSection', this)">Employee Approvals <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
                 <button type="button" id="navChat" class="nav-item" onclick="switchSection('chatSection', this)">Team Channels <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
@@ -4083,7 +4082,6 @@ HTML_TEMPLATE = r"""
                         </div>
                     </div>
 
-                    <div id="workflowOverview" class="hidden" style="margin-bottom:14px;"></div>
                     <div id="dashboardError" class="dashboard-error hidden" role="status"></div>
                     <div class="dash-stats" id="dashboardStats" aria-label="Workspace summary">
                         <div class="dash-stat"><span>Total tasks</span><b id="statTotalTasks">—</b><small id="statTaskScope">&nbsp;</small></div>
@@ -4157,8 +4155,9 @@ HTML_TEMPLATE = r"""
 
             <div id="routinesSection" class="section-view hidden">
                 <div class="card">
-                    <h2>Daily Recurring Routines</h2>
-                    <p style="font-size:0.9em; color:var(--subtext);">These routines reset every single day. Complete them daily!</p>
+                    <h2>Daily Routines</h2>
+                    <p style="font-size:0.9em; color:var(--subtext);">Your daily routine, upgraded into sequential operations. Complete the active step first and the next step unlocks automatically.</p>
+                    <div id="workflowOverview" class="hidden" style="margin:18px 0 6px;"></div>
                     <div id="dailyRoutinesList" style="margin-top:20px;">No daily routines set for this workspace.</div>
                 </div>
             </div>
@@ -4191,9 +4190,6 @@ HTML_TEMPLATE = r"""
                     
                     <button type="button" id="createTaskBtn" onclick="createTask()" style="margin-top:12px;">Assign Task to Team Member</button>
                 </div>
-            </div>
-
-            <div id="schedulingSection" class="section-view hidden">
                 <div class="card">
                     <h2>Scheduled Operations</h2>
                     <p style="font-size:0.88em;color:var(--subtext);">Operations activate automatically from the backend scheduler, even when nobody has Tasko open.</p>
@@ -4219,31 +4215,6 @@ HTML_TEMPLATE = r"""
                     <button type="button" id="createScheduleBtn" onclick="createScheduledOperation()" style="margin-top:14px;width:auto;">Create scheduled operation</button>
                     <h4 style="margin-top:26px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">Scheduled operations</h4>
                     <div id="scheduledOpList"><span style="color:var(--subtext);font-size:0.85em;">Loading…</span></div>
-                </div>
-
-                <div class="card">
-                    <h2>Sequential Operations</h2>
-                    <p style="font-size:0.88em;color:var(--subtext);">The next operation unlocks only after the current step is accepted. Upcoming steps stay locked and are never shown as actionable tasks.</p>
-                    <label class="settings-label">Workflow name</label>
-                    <input type="text" id="workflowName" maxlength="160" placeholder="e.g. Office Opening Workflow">
-                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;">
-                        <div><label class="settings-label">Assigned employee</label><select id="workflowAssignee"></select></div>
-                        <div><label class="settings-label">Start date</label><input type="date" id="workflowStartDate"></div>
-                        <div><label class="settings-label">Activation time</label><input type="time" id="workflowRunTime" value="09:00"></div>
-                    </div>
-                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;">
-                        <div><label class="settings-label">Recurrence</label><select id="workflowKind"><option value="once">One-time</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom weekdays</option></select></div>
-                        <div><label class="settings-label">Timezone</label><input type="text" id="workflowTimezone" placeholder="Asia/Kolkata"></div>
-                        <div><label class="settings-label">Weekdays (0=Mon … 6=Sun)</label><input type="text" id="workflowWeekdays" placeholder="1,2,3,4,5"></div>
-                    </div>
-                    <h4 style="margin-top:16px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">Steps</h4>
-                    <div id="workflowSteps"></div>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
-                        <button type="button" onclick="addWorkflowStep()" style="width:auto;background:var(--input-bg);border:1px solid var(--border-color);box-shadow:none;">+ Add step</button>
-                        <button type="button" id="createWorkflowBtn" onclick="createWorkflow()" style="width:auto;">Create workflow</button>
-                    </div>
-                    <h4 style="margin-top:26px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">Workflows</h4>
-                    <div id="workflowList"><span style="color:var(--subtext);font-size:0.85em;">Loading…</span></div>
                 </div>
             </div>
 
@@ -4276,9 +4247,34 @@ HTML_TEMPLATE = r"""
             </div>
 
             <div id="routinesConfigSection" class="section-view hidden">
+                <div class="card" id="workflowBuilderCard">
+                    <h2>Sequential Daily Routine</h2>
+                    <p style="font-size:0.88em;color:var(--subtext);">Build an ordered opening routine: each step activates only after the previous step is accepted. Upcoming steps stay locked and never appear as actionable tasks.</p>
+                    <label class="settings-label">Workflow name</label>
+                    <input type="text" id="workflowName" maxlength="160" placeholder="e.g. Office Opening Workflow">
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;">
+                        <div><label class="settings-label">Assigned employee</label><select id="workflowAssignee"></select></div>
+                        <div><label class="settings-label">Start date</label><input type="date" id="workflowStartDate"></div>
+                        <div><label class="settings-label">Activation time</label><input type="time" id="workflowRunTime" value="09:00"></div>
+                    </div>
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;">
+                        <div><label class="settings-label">Recurrence</label><select id="workflowKind"><option value="once">One-time</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom weekdays</option></select></div>
+                        <div><label class="settings-label">Timezone</label><input type="text" id="workflowTimezone" placeholder="Asia/Kolkata"></div>
+                        <div><label class="settings-label">Weekdays (0=Mon … 6=Sun)</label><input type="text" id="workflowWeekdays" placeholder="1,2,3,4,5"></div>
+                    </div>
+                    <h4 style="margin-top:16px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">Steps</h4>
+                    <div id="workflowSteps"></div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                        <button type="button" onclick="addWorkflowStep()" style="width:auto;background:var(--input-bg);border:1px solid var(--border-color);box-shadow:none;">+ Add step</button>
+                        <button type="button" id="createWorkflowBtn" onclick="createWorkflow()" style="width:auto;">Create workflow</button>
+                    </div>
+                    <h4 style="margin-top:26px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">Workflows</h4>
+                    <div id="workflowList"><span style="color:var(--subtext);font-size:0.85em;">Loading…</span></div>
+                </div>
+
                 <div class="card">
-                    <h2>Configure Auto-Daily Routines</h2>
-                    <p style="font-size:0.9em; color:var(--subtext);">Set up mandatory tasks that your team must perform and check off every single day.</p>
+                    <h2>Configure Daily Routines</h2>
+                    <p style="font-size:0.9em; color:var(--subtext);">Create a sequential routine with ordered steps, then keep simpler auto-daily checklist routines below.</p>
                     <div class="flow-gate hidden" data-flow-gate="daily_routines">
                         <div><b>Flow required:</b> setting daily routines is a Flow feature.</div>
                         <button type="button" onclick="openFlowSection()">View Flow</button>
@@ -4294,7 +4290,7 @@ HTML_TEMPLATE = r"""
                     
                     <button type="button" onclick="createDailyRoutine()" style="margin-top:12px;">Add Auto-Daily Routine</button>
 
-                    <h4 style="margin-top:28px; font-size:0.95em; color:var(--subtext);">Active Daily Routines</h4>
+                    <h4 style="margin-top:28px; font-size:0.95em; color:var(--subtext);">Simple daily checklist routines</h4>
                     <div id="configRoutinesList">No routines configured.</div>
                 </div>
             </div>
@@ -6570,7 +6566,8 @@ HTML_TEMPLATE = r"""
             if (btnElement) btnElement.classList.add("active");
             if (sectionId === "chatSection") loadChatChannels();
             if (sectionId === "hrSection") loadHr();
-            if (sectionId === "schedulingSection") loadScheduling();
+            if (sectionId === "assignSection" || sectionId === "routinesConfigSection") loadScheduling();
+            if (sectionId === "routinesSection") loadWorkflowOverview();
         };
 
         window.toggleAuth = function(formType) {
@@ -6818,9 +6815,9 @@ HTML_TEMPLATE = r"""
 
             document.querySelectorAll(".ceo-only").forEach(el => el.classList.add("hidden"));
             document.getElementById("navAssign").classList.toggle("hidden", !hasPerm("assign_tasks"));
-            const navScheduling = document.getElementById("navScheduling");
-            if (navScheduling) navScheduling.classList.toggle("hidden", !hasPerm("assign_tasks"));
-            document.getElementById("navRoutinesConfig").classList.toggle("hidden", !hasPerm("config_routines"));
+            document.getElementById("navRoutinesConfig").classList.toggle("hidden", !hasPerm("config_routines") && !hasPerm("assign_tasks"));
+            const workflowBuilderCard = document.getElementById("workflowBuilderCard");
+            if (workflowBuilderCard) workflowBuilderCard.classList.toggle("hidden", !hasPerm("assign_tasks"));
             document.getElementById("navApprovals").classList.toggle("hidden",
                 !(hasPerm("handle_approvals") || hasPerm("kick_employees") || hasPerm("modify_stances")));
             document.getElementById("navLogs").classList.toggle("hidden", !hasPerm("view_logs"));
