@@ -1286,6 +1286,20 @@ def _parse_hhmm(value):
     return hour, minute
 
 
+def _parse_safe_iso_date(value):
+    """Parse a calendar date, rejecting absurd/overflowed browser values."""
+    text = str(value or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        raise ValueError("Choose a valid calendar date.")
+    try:
+        parsed = datetime.date.fromisoformat(text)
+    except ValueError:
+        raise ValueError("Choose a valid calendar date.")
+    if parsed.year < 2000 or parsed.year > 2100:
+        raise ValueError("Choose a date between 2000 and 2100.")
+    return parsed
+
+
 def _schedule_timezone(value):
     name = str(value or APP_TIMEZONE_NAME or "Asia/Kolkata").strip()
     try:
@@ -4800,6 +4814,33 @@ HTML_TEMPLATE = r"""
         let lastOfflineData = null;
         let lastOfflineSyncAt = 0;
         let lastOfflineSaveAt = 0;
+
+        // Browser date inputs can be wheel-scrolled to absurd years (e.g. 275760).
+        // Keep every calendar field inside a sane range before it reaches the backend.
+        const APP_MIN_DATE = "2000-01-01";
+        const APP_MAX_DATE = "2100-12-31";        function appDateIsValid(value) {
+            const datePart = String(value || "").slice(0, 10);
+            const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(datePart);
+            if (!match) return false;
+            if (datePart < APP_MIN_DATE || datePart > APP_MAX_DATE) return false;
+            const parsed = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+            return parsed.getFullYear() === Number(match[1]) && parsed.getMonth() === Number(match[2]) - 1
+                && parsed.getDate() === Number(match[3]);
+        }
+        function guardDateInput(input) {
+            if (!input) return;
+            const isDateTime = input.type === "datetime-local";
+            const max = APP_MAX_DATE + (isDateTime ? "T23:59" : "");
+            if (!input.max || input.max > max) input.max = max;
+            if (!input.min || input.min < APP_MIN_DATE) input.min = APP_MIN_DATE;
+            input.addEventListener("change", () => {
+                if (input.value && !appDateIsValid(input.value)) {
+                    input.value = "";
+                    if (window.showToast) showToast("Choose a date between 2000 and 2100.", "error");
+                }
+            });
+        }
+        document.querySelectorAll('input[type="date"], input[type="datetime-local"]').forEach(guardDateInput);
 
         function openOfflineDB() {
             return new Promise((resolve, reject) => {
@@ -9315,6 +9356,9 @@ HTML_TEMPLATE = r"""
             const start = document.getElementById("leaveStart").value;
             const end = document.getElementById("leaveEnd").value || start;
             if (!start) { showToast("Choose a start date.", "error"); return; }
+            if (!appDateIsValid(start) || !appDateIsValid(end)) {
+                showToast("Choose a date between 2000 and 2100.", "error"); return;
+            }
             try {
                 const res = await apiFetch("/api/hr/leave", {
                     method: "POST", headers: {"Content-Type": "application/json"},
@@ -9454,6 +9498,7 @@ HTML_TEMPLATE = r"""
                 notification: document.getElementById("schedNotify").checked
             };
             if (!body.title || !picked) { showToast("Add a title and choose an employee or team.", "error"); return; }
+            if (!appDateIsValid(body.start_date)) { showToast("Choose a valid start date between 2000 and 2100.", "error"); return; }
             try {
                 const res = await apiFetch("/api/scheduled-operations", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
                 const data = await res.json().catch(() => ({}));
@@ -9498,6 +9543,7 @@ HTML_TEMPLATE = r"""
             if (!body.name || !body.assigned_to || !steps.length || steps.some(s => !s.title)) {
                 showToast("Add a workflow name, employee and a title for every step.", "error"); return;
             }
+            if (!appDateIsValid(body.start_date)) { showToast("Choose a valid start date between 2000 and 2100.", "error"); return; }
             try {
                 const res = await apiFetch("/api/workflows", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
                 const data = await res.json().catch(() => ({}));
@@ -13287,7 +13333,7 @@ def scheduled_operations():
     description = clean_text(data.get("description"), 4000)
     priority = data.get("priority", "Medium")
     kind = str(data.get("schedule_kind") or "once").strip().lower()
-    start_date = clean_text(data.get("start_date"), 10)
+    start_date = clean_text(data.get("start_date"), 32)
     run_time = clean_text(data.get("run_time"), 5)
     timezone_name = clean_text(data.get("timezone"), 60) or APP_TIMEZONE_NAME
     duration_minutes = parse_int(data.get("duration_minutes")) or 15
@@ -13307,7 +13353,7 @@ def scheduled_operations():
     if kind not in ("once", "daily", "weekly", "custom"):
         return jsonify({"error": "Schedule must be once, daily, weekly or custom."}), 400
     try:
-        datetime.date.fromisoformat(start_date)
+        _parse_safe_iso_date(start_date)
         _parse_hhmm(run_time)
         _schedule_timezone(timezone_name)
     except ValueError as exc:
@@ -13445,7 +13491,7 @@ def workflows_api():
     name = clean_text(data.get("name"), 160)
     assigned_to = clean_text(data.get("assigned_to"), 254).lower()
     timezone_name = clean_text(data.get("timezone"), 60) or APP_TIMEZONE_NAME
-    start_date = clean_text(data.get("start_date"), 10)
+    start_date = clean_text(data.get("start_date"), 32)
     run_time = clean_text(data.get("run_time"), 5)
     kind = str(data.get("schedule_kind") or "once").strip().lower()
     weekdays_raw = data.get("weekdays", "")
@@ -13460,7 +13506,7 @@ def workflows_api():
     if kind not in ("once", "daily", "weekly", "custom"):
         return jsonify({"error": "Invalid workflow schedule."}), 400
     try:
-        datetime.date.fromisoformat(start_date)
+        _parse_safe_iso_date(start_date)
         _parse_hhmm(run_time)
         _schedule_timezone(timezone_name)
     except ValueError as exc:

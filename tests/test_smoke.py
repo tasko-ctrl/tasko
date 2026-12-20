@@ -794,6 +794,22 @@ def test_scheduled_operation_generates_once_and_notifies(client):
     assert again == 1
 
 
+def test_overflowed_date_is_rejected_cleanly(client):
+    ceo = signup(client, "DateBoss", "dateboss@ops.test", company_name="Date Co")
+    body = {"title": "Bad date sample", "description": "", "assigned_to": ceo["user"]["email"],
+            "priority": "Medium", "schedule_kind": "once", "start_date": "275760-03-13",
+            "run_time": "09:00", "timezone": "Asia/Kolkata", "duration_minutes": 15, "notification": True}
+    bad_schedule = client.post("/api/scheduled-operations", headers=auth(ceo["token"]), json=body)
+    assert bad_schedule.status_code == 400
+    assert "valid calendar date" in bad_schedule.get_json()["error"]
+    bad_workflow = client.post("/api/workflows", headers=auth(ceo["token"]), json={
+        "name": "Bad date workflow", "assigned_to": ceo["user"]["email"], "start_date": "275760-03-13",
+        "run_time": "09:00", "timezone": "Asia/Kolkata", "schedule_kind": "once",
+        "steps": [{"title": "Step one", "description": "", "priority": "Medium", "duration_minutes": 15}]})
+    assert bad_workflow.status_code == 400
+    assert "valid calendar date" in bad_workflow.get_json()["error"]
+
+
 def test_sequential_workflow_unlocks_on_accepted_proof(client, monkeypatch):
     class WorkflowParsed:
         def model_dump(self):
