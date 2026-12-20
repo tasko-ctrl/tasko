@@ -217,6 +217,8 @@ def test_landing_and_app_pages(client):
     assert 'id="schedulingSection"' not in app_page
     assert 'id="navScheduling"' not in app_page
     assert app_page.index('id="workflowBuilderCard"') < app_page.index('id="approvalsSection"')
+    assert '.card.is-tilting' not in app_page
+    assert 'const tiltSelector = ".task-card, .flow-tier, .notif-item, .dash-stat";' in app_page
     demo = client.get("/demo")
     assert demo.status_code == 200
     assert "Interactive demo" in demo.get_data(as_text=True)

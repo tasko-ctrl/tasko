@@ -3449,22 +3449,17 @@ HTML_TEMPLATE = r"""
         }
         .section-view:not(.hidden) { animation: sectionReveal 0.55s var(--ease-out-expo) backwards; }
 
-        .card, .flow-tier, .task-card, .kanban-col, .notif-item {
+        .task-card, .flow-tier, .kanban-col, .notif-item, .dash-stat {
             transition: transform 0.18s ease-out, box-shadow 0.3s var(--ease-out-expo),
                         border-color 0.3s var(--ease-out-expo), background 0.3s;
         }
-        .card.is-tilting {
-            transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg))
-                       translate3d(0, -2px, 0);
+        /* Only compact tiles tilt. Large form/container cards stay flat so controls never warp. */
+        .task-card.is-tilting, .flow-tier.is-tilting, .notif-item.is-tilting, .dash-stat.is-tilting {
+            transform: perspective(1400px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+            transition: box-shadow 0.3s var(--ease-out-expo), border-color 0.3s;
+            will-change: transform;
         }
-        .task-card.is-tilting, .kanban-col.is-tilting, .flow-tier.is-tilting {
-            transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg))
-                       translate3d(0, -3px, 0);
-        }
-        .notif-item.is-tilting {
-            transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg))
-                       translate3d(-2px, 0, 0);
-        }
+        .notif-item.is-tilting { transform: perspective(1400px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translate3d(-1px, 0, 0); }
 
         @keyframes toastIn3D {
             from { opacity: 0; transform: translateY(10px); }
@@ -5598,12 +5593,16 @@ HTML_TEMPLATE = r"""
                 setTimeout(() => ripple.remove(), 700);
             });
 
-            // 3D pointer layer: card tilt and spotlight.
+            // 3D pointer layer: compact card tilt. Large form cards stay flat,
+            // tilt geometry is captured before transforming (no pointer-feedback wobble),
+            // and the tilt clears while scrolling, dragging or typing in controls.
             {
                 let frame = null;
                 let lastEvent = null;
                 let tiltTarget = null;
                 let activeTilt = null;
+                let tiltRect = null;
+                const tiltSelector = ".task-card, .flow-tier, .notif-item, .dash-stat";
                 const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
                 const resetTilt = (el) => {
                     if (!el) return;
@@ -5611,47 +5610,58 @@ HTML_TEMPLATE = r"""
                     el.style.setProperty("--rx", "0deg");
                     el.style.setProperty("--ry", "0deg");
                 };
+                const findTiltTarget = (node) => {
+                    if (!node || !node.closest) return null;
+                    if (node.closest("input, textarea, select, [contenteditable='true']")) return null;
+                    return node.closest(tiltSelector);
+                };
+                const clearTilt = () => {
+                    if (activeTilt) resetTilt(activeTilt);
+                    activeTilt = null;
+                    tiltTarget = null;
+                    tiltRect = null;
+                };
                 document.addEventListener("pointermove", (event) => {
                     if (event.pointerType === "touch") return;
-                    if (motionIsReduced()) {
-                        if (activeTilt) resetTilt(activeTilt);
-                        activeTilt = null;
-                        return;
-                    }
+                    if (motionIsReduced() || event.buttons) { clearTilt(); return; }
                     lastEvent = event;
-                    tiltTarget = event.target && event.target.closest
-                        ? event.target.closest(".card, .flow-tier, .task-card, .kanban-col, .notif-item")
-                        : null;
-                    if (activeTilt && activeTilt !== tiltTarget) resetTilt(activeTilt);
-                    activeTilt = tiltTarget;
+                    const nextTarget = findTiltTarget(event.target);
+                    if (activeTilt !== nextTarget) {
+                        if (activeTilt) resetTilt(activeTilt);
+                        activeTilt = nextTarget;
+                        tiltTarget = nextTarget;
+                        // Capture untransformed geometry once per target. Re-reading
+                        // getBoundingClientRect() after a rotation feeds the tilt back
+                        // into itself and makes the card wobble under the pointer.
+                        tiltRect = nextTarget ? nextTarget.getBoundingClientRect() : null;
+                    }
+                    if (!nextTarget || !tiltRect) return;
                     if (frame) return;
                     frame = requestAnimationFrame(() => {
                         frame = null;
-                        if (!lastEvent) return;
-                        if (finePointer && tiltTarget) {
-                            tiltTarget.classList.add("is-tilting");
-                            const rect = tiltTarget.getBoundingClientRect();
-                            if (!rect.width || !rect.height) return;
-                            const px = (lastEvent.clientX - rect.left) / rect.width - 0.5;
-                            const py = (lastEvent.clientY - rect.top) / rect.height - 0.5;
-                            tiltTarget.style.setProperty("--ry", `${(px * 5).toFixed(2)}deg`);
-                            tiltTarget.style.setProperty("--rx", `${(-py * 5).toFixed(2)}deg`);
-                            tiltTarget.style.setProperty("--mx", `${lastEvent.clientX - rect.left}px`);
-                            tiltTarget.style.setProperty("--my", `${lastEvent.clientY - rect.top}px`);
-                        }
+                        if (!lastEvent || !tiltTarget || !tiltRect) return;
+                        tiltTarget.classList.add("is-tilting");
+                        if (!finePointer) return;
+                        if (!tiltRect.width || !tiltRect.height) return;
+                        const px = Math.max(-0.5, Math.min(0.5,
+                            (lastEvent.clientX - tiltRect.left) / tiltRect.width - 0.5));
+                        const py = Math.max(-0.5, Math.min(0.5,
+                            (lastEvent.clientY - tiltRect.top) / tiltRect.height - 0.5));
+                        tiltTarget.style.setProperty("--ry", `${(px * 4.8).toFixed(2)}deg`);
+                        tiltTarget.style.setProperty("--rx", `${(-py * 4.8).toFixed(2)}deg`);
+                        tiltTarget.style.setProperty("--mx", `${lastEvent.clientX - tiltRect.left}px`);
+                        tiltTarget.style.setProperty("--my", `${lastEvent.clientY - tiltRect.top}px`);
                     });
                 }, { passive: true });
                 document.addEventListener("pointerout", (event) => {
                     if (!finePointer) return;
-                    const el = event.target && event.target.closest
-                        ? event.target.closest(".card, .flow-tier, .task-card, .kanban-col, .notif-item")
-                        : null;
+                    const el = findTiltTarget(event.target);
                     if (el && !el.contains(event.relatedTarget)) resetTilt(el);
                 }, { passive: true });
-                document.addEventListener("mouseleave", () => {
-                    if (activeTilt) resetTilt(activeTilt);
-                    activeTilt = null;
-                });
+                document.addEventListener("mouseleave", clearTilt);
+                window.addEventListener("blur", clearTilt);
+                const tiltScroller = document.querySelector(".main-content");
+                if (tiltScroller) tiltScroller.addEventListener("scroll", clearTilt, { passive: true });
             }
 
             // Top scroll-progress bar.
