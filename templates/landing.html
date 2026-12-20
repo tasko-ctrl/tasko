@@ -385,8 +385,8 @@
             to { opacity: 1; transform: translateY(0); }
         }
         @keyframes heroRise {
-            from { opacity: 0; transform: translateY(18px); }
-            to { opacity: 1; transform: translateY(0); }
+            from { opacity: 0; transform: translateY(26px); filter: blur(8px); }
+            to { opacity: 1; transform: translateY(0); filter: blur(0); }
         }
         @keyframes underlineGrow {
             from { transform: scaleX(0); }
@@ -402,19 +402,33 @@
         }
 
         body { position: relative; overflow-x: hidden; }
-        body::before, body::after { display: none; }
+        body::before, body::after {
+            content: ""; position: fixed; border-radius: 50%; pointer-events: none;
+            z-index: 0; filter: blur(90px); opacity: 0.5; will-change: transform;
+        }
+        body::before {
+            width: 560px; height: 560px; top: -180px; left: -120px;
+            background: radial-gradient(circle, rgba(94, 106, 210, 0.5), transparent 68%);
+            animation: orbFloat 20s ease-in-out infinite;
+        }
+        body::after {
+            width: 480px; height: 480px; bottom: -200px; right: -140px;
+            background: radial-gradient(circle, rgba(52, 211, 153, 0.22), transparent 68%);
+            animation: orbFloat 26s ease-in-out reverse infinite;
+        }
         header, main, footer { position: relative; z-index: 1; }
 
         /* Navbar */
         .navbar { animation: navDrop 0.7s var(--ease-out-expo) backwards; }
-        .brand img { transition: transform 0.4s var(--ease-spring); }
+        .brand img { animation: floatY 6s ease-in-out infinite; transition: transform 0.4s var(--ease-spring); }
         .brand:hover img { transform: rotate(-8deg) scale(1.12); }
-        .brand-badge { animation: none; }
+        .brand-badge { animation: badgePulse 3s ease-in-out infinite; }
         .brand > span:first-of-type {
             background: linear-gradient(100deg, #ffffff 0%, #c7ccff 40%, #8f9bff 70%, #ffffff 100%);
             background-size: 220% auto;
             -webkit-background-clip: text; background-clip: text;
             color: transparent;
+            animation: textFlow 8s linear infinite;
         }
         ::selection { background: rgba(94, 106, 210, 0.45); color: #fff; }
         .nav-links a { position: relative; transition: color 0.25s var(--ease-out-expo); }
@@ -431,7 +445,7 @@
         .btn-primary {
             background-image: linear-gradient(115deg, var(--accent), #7c89f5, var(--accent));
             background-size: 200% auto;
-            animation: none;
+            animation: gradientShift 6s linear infinite;
             transition: transform 0.25s var(--ease-spring), box-shadow 0.25s, background-position 0.4s;
         }
         .btn-primary:hover { transform: translateY(-3px) scale(1.02); box-shadow: 0 14px 34px rgba(94, 106, 210, 0.55); }
@@ -446,14 +460,28 @@
 
         /* Hero */
         .hero { position: relative; }
-        .hero::before, .hero::after { display: none; }
+        .hero::before, .hero::after {
+            content: ""; position: absolute; border-radius: 50%; filter: blur(70px);
+            pointer-events: none; z-index: 0; will-change: transform;
+        }
+        .hero > * { position: relative; z-index: 1; }
+        .hero::before {
+            width: 420px; height: 420px; top: -40px; left: 50%; margin-left: -430px;
+            background: radial-gradient(circle, rgba(94, 106, 210, 0.4), transparent 70%);
+            animation: orbFloat 15s ease-in-out infinite;
+        }
+        .hero::after {
+            width: 360px; height: 360px; top: 40px; left: 50%; margin-left: 80px;
+            background: radial-gradient(circle, rgba(52, 211, 153, 0.22), transparent 70%);
+            animation: orbFloat 19s ease-in-out reverse infinite;
+        }
         .eyebrow { animation: heroRise 0.8s var(--ease-out-expo) backwards; }
         .hero h1 {
             background: linear-gradient(100deg, #ffffff 0%, #c7ccff 22%, #8f9bff 45%, #ffffff 68%, #c7ccff 100%);
             background-size: 250% auto;
             -webkit-background-clip: text; background-clip: text;
             color: transparent;
-            animation: heroRise 0.9s var(--ease-out-expo) 0.1s backwards;
+            animation: textFlow 9s linear infinite, heroRise 0.9s var(--ease-out-expo) 0.1s backwards;
         }
         .hero p { animation: heroRise 0.9s var(--ease-out-expo) 0.2s backwards; }
         .hero-cta { animation: heroRise 0.9s var(--ease-out-expo) 0.3s backwards; }
@@ -508,12 +536,12 @@
         .creator-card {
             position: relative; overflow: hidden;
             background-size: 220% 220%;
-            animation: none;
+            animation: gradientShift 14s ease-in-out infinite;
             box-shadow: 0 24px 70px -30px rgba(94, 106, 210, 0.5);
             transition: box-shadow 0.4s var(--ease-out-expo), transform 0.4s var(--ease-out-expo);
         }
         .creator-card:hover { box-shadow: 0 30px 90px -28px rgba(94, 106, 210, 0.7); transform: translateY(-4px); }
-        .creator-card .eyebrow { animation: none; }
+        .creator-card .eyebrow { animation: textShimmer 4s ease-in-out infinite; }
         .creator-cta { transition: transform 0.3s var(--ease-spring), color 0.25s, gap 0.3s; }
         .creator-cta:hover { transform: translateX(6px); gap: 14px; }
 
@@ -525,19 +553,19 @@
             background: linear-gradient(90deg, var(--accent), #9ba5ff, #34d399, var(--accent));
             background-size: 300% 100%;
             transform: scaleX(0); transform-origin: left center;
-            animation: none;
+            animation: gradientShift 5s linear infinite;
             box-shadow: 0 0 14px rgba(94, 106, 210, 0.7);
             transition: transform 0.12s linear;
         }
 
         /* Scroll reveal (only when JS is available) */
         html.js .reveal {
-            opacity: 0; transform: translateY(20px);
-            transition: opacity 0.6s var(--ease-out-expo), transform 0.6s var(--ease-out-expo);
+            opacity: 0; transform: translateY(30px) scale(0.985); filter: blur(6px);
+            transition: opacity 0.8s var(--ease-out-expo), transform 0.8s var(--ease-out-expo), filter 0.8s var(--ease-out-expo);
             transition-delay: var(--reveal-delay, 0ms);
             will-change: opacity, transform;
         }
-        html.js .reveal.is-visible { opacity: 1; transform: none; }
+        html.js .reveal.is-visible { opacity: 1; transform: none; filter: blur(0); }
 
         @media (prefers-reduced-motion: reduce) {
             html.js .reveal { opacity: 1 !important; transform: none !important; filter: none !important; transition: none !important; }
@@ -716,7 +744,7 @@
         .price-band b strong { color: #ffe2b0; }
         .xmas-note { color: var(--subtext); font-size: 0.74rem; margin: -6px 0 18px; line-height: 1.55; }
         .xmas-snow { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
-        .xmas-flake { position: absolute; top: -12px; width: 5px; height: 5px; border-radius: 50%; background: rgba(255, 248, 231, 0.72); pointer-events: none; animation: xmasFall linear infinite; will-change: transform; }
+        .xmas-flake { position: absolute; top: -12px; color: rgba(255, 248, 231, 0.72); user-select: none; animation: xmasFall linear infinite; will-change: transform; }
         @keyframes xmasFall { to { transform: translate3d(var(--drift, 20px), 112vh, 0) rotate(360deg); } }
         @media (prefers-reduced-motion: reduce) { .xmas-snow { display: none; } }
         @media (max-width: 700px) { .xmas-banner { align-items: flex-start; } .xmas-banner .xmas-cta { margin-top: 2px; } }
@@ -1095,19 +1123,47 @@
                 }, 5000);
             }
 
-            // Scroll progress bar.
+            // Scroll progress bar. Throttle to one animation frame and cache the
+            // scroll range; reading scrollHeight on every scroll forces layout.
             const bar = document.getElementById("landingScrollProgress");
+            let progressFrame = null;
+            let maxScroll = 0;
+            const measureScroll = () => {
+                const doc = document.documentElement;
+                maxScroll = Math.max(0, doc.scrollHeight - doc.clientHeight);
+            };
             const updateBar = () => {
                 if (!bar) return;
-                const doc = document.documentElement;
-                const max = doc.scrollHeight - doc.clientHeight;
-                bar.style.transform = `scaleX(${max > 0 ? Math.min(1, Math.max(0, doc.scrollTop / max)) : 0})`;
+                const top = document.documentElement.scrollTop || 0;
+                bar.style.transform = `scaleX(${maxScroll > 0 ? Math.min(1, Math.max(0, top / maxScroll)) : 0})`;
             };
-            document.addEventListener("scroll", updateBar, { passive: true });
-            window.addEventListener("resize", updateBar);
+            const scheduleBar = () => {
+                if (progressFrame) return;
+                progressFrame = requestAnimationFrame(() => {
+                    progressFrame = null;
+                    updateBar();
+                });
+            };
+            document.addEventListener("scroll", scheduleBar, { passive: true });
+            window.addEventListener("resize", () => { measureScroll(); scheduleBar(); });
+            window.addEventListener("load", () => { measureScroll(); scheduleBar(); });
+            measureScroll();
             updateBar();
 
             if (reduceMotion) return;
+
+            // Soft spotlight that follows the pointer across cards.
+            let frame = null;
+            document.addEventListener("pointermove", (event) => {
+                const card = event.target.closest(".card, .creator-subcard");
+                if (!card || frame) return;
+                frame = requestAnimationFrame(() => {
+                    frame = null;
+                    const rect = card.getBoundingClientRect();
+                    card.style.setProperty("--mx", `${event.clientX - rect.left}px`);
+                    card.style.setProperty("--my", `${event.clientY - rect.top}px`);
+                });
+            }, { passive: true });
             if ("serviceWorker" in navigator) {
                 window.addEventListener("load", () => {
                     navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -1117,17 +1173,16 @@
         (function () {
             const snow = document.getElementById("xmasSnow");
             if (!snow || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-            for (let i = 0; i < 8; i++) {
+            for (let i = 0; i < 18; i++) {
                 const flake = document.createElement("span");
                 flake.className = "xmas-flake";
+                flake.textContent = i % 3 === 0 ? "✦" : "❄";
                 flake.style.left = Math.random() * 100 + "%";
-                const size = (4 + Math.random() * 5).toFixed(1) + "px";
-                flake.style.width = size;
-                flake.style.height = size;
+                flake.style.fontSize = (6 + Math.random() * 8) + "px";
                 flake.style.opacity = (0.18 + Math.random() * 0.36).toFixed(2);
-                flake.style.animationDuration = (22 + Math.random() * 18) + "s";
+                flake.style.animationDuration = (18 + Math.random() * 18) + "s";
                 flake.style.animationDelay = (-Math.random() * 30) + "s";
-                flake.style.setProperty("--drift", (Math.random() * 60 - 30) + "px");
+                flake.style.setProperty("--drift", (Math.random() * 80 - 40) + "px");
                 snow.appendChild(flake);
             }
         })();

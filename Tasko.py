@@ -3271,6 +3271,54 @@ HTML_TEMPLATE = r"""
         .xmas-note { color: var(--subtext); font-size: 0.72em; margin-top: 8px; line-height: 1.5; }
         @media (max-width: 760px) { .xmas-flow-banner { align-items: flex-start; } .xmas-flow-prices { width: 100%; } .xmas-flow-price { flex: 1; } }
 
+        /* --- Full-app Christmas theme --- */
+        body.christmas-theme:not(.light-theme) {
+            --bg-color: #05140f;
+            --sidebar-bg: #071a12;
+            --card-bg: #0b1a14;
+            --card-hover: #10261c;
+            --text-color: #f7f2e8;
+            --border-color: #1d3a2d;
+            --input-bg: #08140f;
+            --subtext: #a8b7ac;
+            --accent: #b91c1c;
+            --accent-hover: #dc2626;
+            background-image:
+                radial-gradient(1100px 620px at 10% -14%, rgba(185, 28, 28, 0.16), transparent 62%),
+                radial-gradient(900px 520px at 108% 8%, rgba(230, 189, 115, 0.10), transparent 58%);
+        }
+        body.christmas-theme.light-theme {
+            --bg-color: #f7f2e8;
+            --sidebar-bg: #f0e8d8;
+            --card-bg: #fffdf8;
+            --card-hover: #fffaf0;
+            --text-color: #1b2a22;
+            --border-color: #e3d7c2;
+            --input-bg: #fbf7ee;
+            --subtext: #6b7b70;
+            --accent: #b91c1c;
+            --accent-hover: #991b1b;
+            background-image:
+                radial-gradient(1100px 620px at 10% -14%, rgba(185, 28, 28, 0.08), transparent 62%),
+                radial-gradient(900px 520px at 108% 8%, rgba(22, 101, 52, 0.08), transparent 58%);
+        }
+        body.christmas-theme .main-content::before { background: radial-gradient(circle at center, rgba(185, 28, 28, 0.10), transparent 68%); }
+        body.christmas-theme .main-content::after { background: radial-gradient(circle at center, rgba(230, 189, 115, 0.08), transparent 68%); }
+        body.christmas-theme .eyebrow { color: #e6bd73; }
+        body.christmas-theme .xmas-flow-banner, body.christmas-theme .flow-hero { border-color: rgba(230, 189, 115, 0.28); }
+        body.christmas-theme #launchScreen {
+            background:
+                radial-gradient(circle at 50% 38%, rgba(185, 28, 28, 0.20), transparent 42%),
+                radial-gradient(circle at 70% 80%, rgba(230, 189, 115, 0.08), transparent 38%),
+                #04110c;
+        }
+        body.christmas-theme .launch-mark {
+            background: linear-gradient(145deg, #c2413a, #7f1d1d);
+            border-color: rgba(230, 189, 115, 0.28);
+            box-shadow: 0 18px 46px -12px rgba(185, 28, 28, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+        }
+        body.christmas-theme .launch-bar span { background: linear-gradient(90deg, #b91c1c, #e6bd73); }
+
         /* --- Native-app style launch screen --- */
         #launchScreen {
             position: fixed; inset: 0; z-index: 200000; display: flex; align-items: center; justify-content: center;
@@ -3373,7 +3421,7 @@ HTML_TEMPLATE = r"""
         html.reduce-motion .notif-item { transform: none !important; }
     </style>
 </head>
-<body>
+<body class="christmas-theme">
     <script>window.TASKO_CHRISTMAS_OFFER = {{ christmas|tojson }};</script>
     <div id="launchScreen" role="status" aria-label="Opening Tasko Workspace" aria-live="polite">
         <div class="launch-content">
