@@ -231,6 +231,22 @@ FLOW_MAX_COMPANY_SIZE = 100000
 DEFAULT_SEAT_LIMIT = 10          # used only for old workspaces that never chose a size
 FLOW_PER_SEAT_PRICE = 149        # per-user monthly price in rupees, per person (CEO included)
 FLOW_PLAN_DAYS = 30              # a confirmed Flow plan runs for 30 days
+# Seasonal presentation only: the charged prices remain FLOW_PER_SEAT_PRICE and
+# FLOW_COMPANY_PRICES. The struck-through figures are a festive reference, not a
+# historical price, and are labelled that way in the UI.
+CHRISTMAS_OFFER = {
+    "active": True,
+    "label": "CHRISTMAS SPECIAL",
+    "per_seat_reference": 199,
+    "per_seat_reference_display": "199",
+    "per_seat_price": FLOW_PER_SEAT_PRICE,
+    "per_seat_price_display": f"{FLOW_PER_SEAT_PRICE:,}",
+    "company_reference": 8599,
+    "company_reference_display": "8,599",
+    "company_price": FLOW_COMPANY_PRICES["51-100"],
+    "company_price_display": f"{FLOW_COMPANY_PRICES['51-100']:,}",
+    "note": "Festive display price. Flow is sold in 30-day periods; struck-through prices are seasonal reference prices, not past charges.",
+}
 FLOW_CHECKOUT_TTL = 2 * 60 * 60  # how long a PayU checkout stays usable (a paid one is always honoured)
 FLOW_CONTACT_EMAIL = "taskofeedback@gmail.com"
 FLOW_CONTACT_MESSAGE = (
@@ -3235,6 +3251,26 @@ HTML_TEMPLATE = r"""
         .dash-recent-item:last-child { border-bottom: 0; }
         .dash-recent-item span { color: var(--subtext); white-space: nowrap; }
 
+        /* --- Christmas promotion --- */
+        .xmas-tag { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; color: #ffe2b0; font-size: 0.64em; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; background: rgba(185,28,28,0.3); border: 1px solid rgba(230,189,115,0.35); }
+        .xmas-flow-banner { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; padding: 18px 20px; border-radius: 16px; border: 1px solid rgba(230,189,115,0.35); background: linear-gradient(135deg, rgba(185,28,28,0.2), rgba(6,44,29,0.78) 58%, rgba(230,189,115,0.08)); box-shadow: 0 18px 45px -28px rgba(0,0,0,0.9); }
+        .xmas-flow-banner h3 { margin: 8px 0 4px; color: #fff7e8; font-size: 1.1em; letter-spacing: -0.01em; }
+        .xmas-flow-banner p { margin: 0; color: #cdd8ce; font-size: 0.82em; line-height: 1.55; max-width: 520px; }
+        .xmas-flow-prices { display: flex; gap: 10px; flex-wrap: wrap; }
+        .xmas-flow-price { min-width: 156px; padding: 10px 12px; border-radius: 10px; background: rgba(4,17,12,0.55); border: 1px solid rgba(255,255,255,0.08); }
+        .xmas-flow-price > span { display: block; color: #a8b7ac; font-size: 0.7em; text-transform: uppercase; letter-spacing: 0.05em; }
+        .xmas-flow-price b { display: block; margin-top: 3px; color: #ffe2b0; font-size: 1.15em; }
+        .xmas-flow-price del { color: #b58b8b; text-decoration-thickness: 1.5px; margin-right: 5px; font-size: 0.62em; font-weight: 500; }
+        .xmas-flow-price small { color: #a8b7ac; font-size: 0.62em; font-weight: 500; }
+        .flow-amount del { font-size: 0.5em; color: #b58b8b; text-decoration-thickness: 1.5px; margin-right: 6px; vertical-align: middle; }
+        .xmas-tier-tag { display: inline-block; margin-bottom: 4px; padding: 2px 6px; border-radius: 999px; color: #ffe2b0; background: rgba(185,28,28,0.3); border: 1px solid rgba(230,189,115,0.3); font-size: 0.58em; font-weight: 700; letter-spacing: 0.05em; }
+        .xmas-tier-price { display: block; margin-top: 3px; }
+        .xmas-tier-price del { color: #b58b8b; text-decoration-thickness: 1.5px; font-size: 0.8em; margin-right: 3px; }
+        .xmas-tier-price b { color: #ffe2b0; font-size: 1.15em; }
+        .xmas-tier-price small { color: var(--subtext); font-size: 0.72em; font-weight: 500; }
+        .xmas-note { color: var(--subtext); font-size: 0.72em; margin-top: 8px; line-height: 1.5; }
+        @media (max-width: 760px) { .xmas-flow-banner { align-items: flex-start; } .xmas-flow-prices { width: 100%; } .xmas-flow-price { flex: 1; } }
+
         /* --- Native-app style launch screen --- */
         #launchScreen {
             position: fixed; inset: 0; z-index: 200000; display: flex; align-items: center; justify-content: center;
@@ -3338,6 +3374,7 @@ HTML_TEMPLATE = r"""
     </style>
 </head>
 <body>
+    <script>window.TASKO_CHRISTMAS_OFFER = {{ christmas|tojson }};</script>
     <div id="launchScreen" role="status" aria-label="Opening Tasko Workspace" aria-live="polite">
         <div class="launch-content">
             <div class="launch-mark" aria-hidden="true">
@@ -3578,16 +3615,16 @@ HTML_TEMPLATE = r"""
             </div>
             
             <div class="sidebar-menu">
-                <button type="button" id="navTasks" class="nav-item active" onclick="switchSection('tasksSection', this)">Assigned Tasks</button>
+                <button type="button" id="navTasks" class="nav-item active" onclick="switchSection('tasksSection', this)">Assigned Operations</button>
                 <button type="button" class="nav-item" onclick="switchSection('routinesSection', this)">Daily Routines</button>
                 <button type="button" id="navAssign" class="nav-item ceo-only hidden" onclick="switchSection('assignSection', this)">Assign Task</button>
                 <button type="button" id="navRoutinesConfig" class="nav-item ceo-only hidden" onclick="switchSection('routinesConfigSection', this)">Set Daily Routines <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
                 <button type="button" id="navApprovals" class="nav-item ceo-only hidden" onclick="switchSection('approvalsSection', this)">Employee Approvals <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
-                <button type="button" id="navChat" class="nav-item" onclick="switchSection('chatSection', this)">Team Chat <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
+                <button type="button" id="navChat" class="nav-item" onclick="switchSection('chatSection', this)">Team Channels <span class="flow-lock hidden" data-flow-lock>Flow</span></button>
                 <button type="button" id="navTeams" class="nav-item hidden" onclick="switchSection('teamsSection', this)">Teams</button>
                 <button type="button" id="navHr" class="nav-item" onclick="switchSection('hrSection', this)">People Ops</button>
                 <button type="button" id="navFlow" class="nav-item" onclick="switchSection('flowSection', this)">Flow <span id="navFlowBadge" class="flow-nav-badge">Upgrade</span></button>
-                <button type="button" id="navLogs" class="nav-item" onclick="switchSection('logsSection', this)">Activity Logs</button>
+                <button type="button" id="navLogs" class="nav-item" onclick="switchSection('logsSection', this)">Audit Trail</button>
                 <button type="button" id="navSettings" class="nav-item" onclick="switchSection('settingsSection', this)">Settings</button>
             </div>
 
@@ -3608,8 +3645,8 @@ HTML_TEMPLATE = r"""
                 <div class="card">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px;">
                         <div>
-                            <h2>Assigned Tasks & Routines</h2>
-                            <p style="font-size:0.9em; color:var(--subtext); margin:0;">Filter, sort, view Kanban board, and submit proofs for AI verification.</p>
+                            <h2>Assigned Operations &amp; Routines</h2>
+                            <p style="font-size:0.9em; color:var(--subtext); margin:0;">Filter, sort, inspect execution status and submit evidence for verification.</p>
                         </div>
                         <div style="display: flex; gap: 10px;">
                             <button type="button" id="viewListBtn" onclick="setTaskView('list')" style="width: auto; padding: 8px 16px; font-size: 0.85em; background: var(--accent);">List View</button>
@@ -3872,6 +3909,24 @@ HTML_TEMPLATE = r"""
             </div>
 
             <div id="flowSection" class="section-view hidden">
+                <div class="xmas-flow-banner" id="flowChristmasBanner">
+                    <div>
+                        <span class="xmas-tag">🎄 {{ christmas.label }}</span>
+                        <h3>Make your workspace merry &amp; productive.</h3>
+                        <p>Celebrate Christmas with Tasko Flow — daily routines, granular permissions and team channels with DMs and file sharing at our special festive pricing.</p>
+                    </div>
+                    <div class="xmas-flow-prices">
+                        <div class="xmas-flow-price">
+                            <span>Up to 50 people</span>
+                            <b><del>₹{{ christmas.per_seat_reference_display }}</del>₹{{ christmas.per_seat_price_display }}<small> / person / month</small></b>
+                        </div>
+                        <div class="xmas-flow-price">
+                            <span>51–100 people</span>
+                            <b><del>₹{{ christmas.company_reference_display }}</del>₹{{ christmas.company_price_display }}<small> / company / month</small></b>
+                        </div>
+                    </div>
+                </div>
+                <div class="xmas-note" style="margin:-8px 0 16px;">Struck-through prices are seasonal reference prices, not past charges. Flow is a 30-day plan; checkout uses the festive price shown.</div>
                 <div class="card flow-hero">
                     <div class="flow-hero-top">
                         <div>
@@ -3910,6 +3965,7 @@ HTML_TEMPLATE = r"""
                     <p style="font-size:0.9em; color:var(--subtext); margin-bottom:0;">
                         Choose the plan that fits your team. Prices are monthly, in Indian rupees.
                     </p>
+                    <p class="xmas-note">🎄 Christmas Special: struck-through prices are seasonal reference prices, not past charges. Flow is a 30-day plan; checkout uses the festive price.</p>
                     <label style="font-size:0.85em; color:var(--subtext); margin-top:18px; display:block;">Choose a Flow plan</label>
                     <div id="flowHeadcountGrid" class="flow-headcount-grid"></div>
                     <div id="flowSeatWrap" style="margin-top:14px;">
@@ -4321,8 +4377,8 @@ HTML_TEMPLATE = r"""
             kick_employees: "Kick employees",
             config_routines: "Daily routines",
             modify_stances: "Roles & permissions",
-            assign_tasks: "Assign tasks",
-            view_logs: "Activity logs",
+            assign_tasks: "Assign operations",
+            view_logs: "Audit trail",
             manage_leave: "Leave & attendance"
         };
 
@@ -4361,9 +4417,9 @@ HTML_TEMPLATE = r"""
         const commandList = [
             { title: "Send Workspace Feedback", action: () => { toggleFeedbackModal(); closeCommandPalette(); } },
             { title: "Open Product Documentation", action: () => { window.open("/documentation", "_blank", "noopener"); closeCommandPalette(); } },
-            { title: "Go to Assigned Tasks", action: () => { switchSection("tasksSection", document.querySelector(".sidebar-menu button")); closeCommandPalette(); } },
+            { title: "Go to Assigned Operations", action: () => { switchSection("tasksSection", document.querySelector(".sidebar-menu button")); closeCommandPalette(); } },
             { title: "Go to Daily Routines", action: () => { switchSection("routinesSection", document.querySelectorAll(".sidebar-menu button")[1]); closeCommandPalette(); } },
-            { title: "Go to Team Chat", action: () => { switchSection("chatSection", document.getElementById("navChat")); closeCommandPalette(); } },
+            { title: "Go to Team Channels", action: () => { switchSection("chatSection", document.getElementById("navChat")); closeCommandPalette(); } },
             { title: "Go to Flow Plans", action: () => { openFlowSection(); closeCommandPalette(); } },
             { title: "Go to Settings", action: () => { const btns = document.querySelectorAll(".sidebar-menu button"); switchSection("settingsSection", btns[btns.length - 1]); closeCommandPalette(); } },
             { title: "Toggle Dark / Light Theme", action: () => { toggleTheme(); closeCommandPalette(); } },
@@ -6171,6 +6227,17 @@ HTML_TEMPLATE = r"""
             };
         }
 
+        function christmasPriceHtml(actual, reference, suffix) {
+            const offer = window.TASKO_CHRISTMAS_OFFER || {};
+            const actualText = Number(actual).toLocaleString("en-IN");
+            const referenceText = Number(reference).toLocaleString("en-IN");
+            if (!offer.active) {
+                return `<small>₹${actualText}${suffix}</small>`;
+            }
+            return `<span class="xmas-tier-tag">🎄 ${escapeHtml(offer.label || "CHRISTMAS SPECIAL")}</span>` +
+                `<span class="xmas-tier-price"><del>₹${referenceText}</del> <b>₹${actualText}</b> <small>${suffix}</small></span>`;
+        }
+
         function flowSeatRange(pricing) {
             if (flowBillingMode === "company") {
                 return { min: Math.max(51, pricing.usage), max: 100 };
@@ -6318,11 +6385,12 @@ HTML_TEMPLATE = r"""
             }
             const contactSelected = overLimit;
 
+            const xmas = window.TASKO_CHRISTMAS_OFFER || {};
             const tiers = [];
             if (showIndividual) {
                 tiers.push({
                     mode: "individual", title: "1-50 people",
-                    price: `\u20b9${pricing.perSeat}/person/month`,
+                    priceHtml: christmasPriceHtml(pricing.perSeat, Number(xmas.per_seat_reference || 199), "/person/month"),
                     sub: "Pay for the exact number of people (CEO included)",
                     disabled: false
                 });
@@ -6330,7 +6398,7 @@ HTML_TEMPLATE = r"""
             if (showCompany) {
                 tiers.push({
                     mode: "company", title: "51-100 people",
-                    price: `\u20b9${pricing.companyPrice.toLocaleString("en-IN")}/company/month`,
+                    priceHtml: christmasPriceHtml(pricing.companyPrice, Number(xmas.company_reference || 8599), "/company/month"),
                     sub: companyLocked ? "Locked until the workspace has 51 people" : "One flat monthly price for the whole company",
                     disabled: companyLocked
                 });
@@ -6339,7 +6407,7 @@ HTML_TEMPLATE = r"""
                 <button type="button" class="flow-tier ${t.mode === flowBillingMode ? "selected" : ""} ${t.disabled ? "disabled" : ""}"
                     ${t.disabled ? "disabled" : ""} onclick="selectFlowPlan('${t.mode}')">
                     <b>${t.title}${t.disabled ? " &#128274;" : ""}</b>
-                    <small>${t.price}</small>
+                    ${t.priceHtml}
                     <div style="font-size:0.72em; color:var(--subtext); margin-top:4px; line-height:1.35;">${t.sub}</div>
                 </button>`).join("");
 
@@ -6387,11 +6455,16 @@ HTML_TEMPLATE = r"""
             }
 
             const amount = flowBillingMode === "company" ? pricing.companyPrice : seats * pricing.perSeat;
+            const activeOffer = window.TASKO_CHRISTMAS_OFFER || {};
+            const referenceAmount = flowBillingMode === "company"
+                ? Number(activeOffer.company_reference || 8599)
+                : seats * Number(activeOffer.per_seat_reference || 199);
+            const showReference = !!activeOffer.active && referenceAmount > Number(amount);
             if (summary) {
                 summary.innerHTML = `
                     <div>
-                        <div style="font-size:0.75em; text-transform:uppercase; letter-spacing:0.06em; color:var(--subtext);">Monthly total</div>
-                        <div class="flow-amount">&#8377;${Number(amount).toLocaleString("en-IN")}<span style="font-size:0.45em; color:var(--subtext); font-weight:500;"> / month</span></div>
+                        <div style="font-size:0.75em; text-transform:uppercase; letter-spacing:0.06em; color:var(--subtext);">Monthly total${activeOffer.active ? " · Christmas Special" : ""}</div>
+                        <div class="flow-amount">${showReference ? `<del>₹${Number(referenceAmount).toLocaleString("en-IN")}</del>` : ""}₹${Number(amount).toLocaleString("en-IN")}<span style="font-size:0.45em; color:var(--subtext); font-weight:500;"> / month</span></div>
                     </div>
                     <div style="font-size:0.85em; color:var(--subtext); max-width:340px;">
                         ${flowBillingMode === "company"
@@ -7532,7 +7605,7 @@ HTML_TEMPLATE = r"""
                     document.getElementById("taskDeadline").value = "";
                     showToast(data.team_id
                         ? `Task assigned to ${result.assigned_count} team ${result.assigned_count === 1 ? "member" : "members"}!`
-                        : "Task assigned successfully!");
+                        : "Operation assigned successfully!");
                     loadDashboardData();
                 } else {
                     showToast(result.error || "Failed to assign task", "error");
@@ -7908,8 +7981,8 @@ HTML_TEMPLATE = r"""
             const container = document.getElementById("myTasksList");
             if (tasks.length === 0) {
                 container.innerHTML = cachedTasks.length === 0
-                    ? '<div style="color:var(--subtext);padding:8px 0;">No tasks assigned yet. Create one from <b>Assign Task</b> when you are ready.</div>'
-                    : '<div style="color:var(--subtext);padding:8px 0;">No tasks match these filters. Try clearing the search or status filter.</div>';
+                    ? '<div style="color:var(--subtext);padding:8px 0;">No active operations detected. Create one from <b>Assign Task</b> when you are ready.</div>'
+                    : '<div style="color:var(--subtext);padding:8px 0;">No operations match these filters. Try clearing the search or status filter.</div>';
                 return;
             }
             const canManage = hasPerm("assign_tasks");
@@ -8670,7 +8743,7 @@ HTML_TEMPLATE = r"""
 # ---------------------------------------------------------------------------
 @app.route("/")
 def landing_page():
-    return render_template("landing.html")
+    return render_template("landing.html", christmas=CHRISTMAS_OFFER)
 
 
 DEMO_HTML = r"""<!DOCTYPE html>
@@ -8871,7 +8944,7 @@ def demo_page():
 
 @app.route("/app")
 def index():
-    return render_template_string(HTML_TEMPLATE)
+    return render_template_string(HTML_TEMPLATE, christmas=CHRISTMAS_OFFER)
 
 
 # ---------------------------------------------------------------------------

@@ -4,16 +4,16 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <script>document.documentElement.classList.add("js");</script>
-    <title>Tasko Workspace - Accountability That Runs Itself</title>
-    <meta name="description" content="Tasko is a team workspace that combines task assignment, daily routines, team chat and AI-verified photo proof so accountability runs itself.">
+    <title>Tasko Workspace — Engineered for Control. Designed for Productivity.</title>
+    <meta name="description" content="Tasko brings intelligent evidence verification, workforce coordination and operational oversight into a unified workspace.">
     <meta name="theme-color" content="#07090e">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Tasko">
     <link rel="manifest" href="/manifest.webmanifest?v=1">
     <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png?v=3">
-    <meta property="og:title" content="Tasko Workspace - Accountability That Runs Itself">
-    <meta property="og:description" content="Assign tasks, run daily routines and let Gemini verify proof photos with a clear pass/fail verdict.">
+    <meta property="og:title" content="Tasko Workspace — Engineered for Control. Designed for Productivity.">
+    <meta property="og:description" content="Intelligent evidence verification, workforce coordination and operational oversight in one unified workspace.">
     <meta property="og:type" content="website">
     <meta name="twitter:card" content="summary">
     <link rel="icon" type="image/png" href="/favicon.ico?v=3">
@@ -227,6 +227,25 @@
             margin: 0 0 14px;
             font-size: clamp(1.75rem, 3vw, 2.25rem);
         }
+        .founders-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin: 0 0 28px; }
+        .founder-card {
+            background: linear-gradient(160deg, rgba(230, 189, 115, 0.07), rgba(7, 9, 14, 0.72));
+            border: 1px solid var(--card-border); border-radius: 16px; padding: 24px;
+            transition: transform 0.25s var(--ease-out-expo), border-color 0.25s, box-shadow 0.25s;
+        }
+        .founder-card:hover { transform: translateY(-3px); border-color: rgba(230, 189, 115, 0.38); box-shadow: 0 18px 42px -22px rgba(0, 0, 0, 0.8); }
+        .founder-head { display: flex; align-items: center; gap: 14px; }
+        .founder-monogram {
+            width: 58px; height: 58px; flex: 0 0 58px; border-radius: 16px; display: flex; align-items: center; justify-content: center;
+            background: linear-gradient(145deg, #5e6ad2, #3b43a0); color: #fff; font-size: 1.1rem; font-weight: 700;
+            letter-spacing: 0.02em; border: 1px solid rgba(255, 255, 255, 0.14);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+        }
+        .founder-card h3 { margin: 0; font-size: 1.2rem; letter-spacing: -0.02em; color: var(--text-color); }
+        .founder-role { margin-top: 4px; color: #e6bd73; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+        .founder-card p { margin: 16px 0 0; color: var(--subtext); font-size: 0.88rem; line-height: 1.7; }
+        .founders-subtitle { margin: 0 0 14px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #e6bd73; }
+        @media (max-width: 700px) { .founders-grid { grid-template-columns: 1fr; } }
         .creator-intro {
             color: #cbd5e1;
             font-size: 1.02rem;
@@ -676,9 +695,63 @@
         @media (max-width: 820px) {
             .proof-grid, .compare-grid, .story-grid { grid-template-columns: 1fr; }
         }
+
+        /* Christmas special */
+        body.christmas-theme {
+            --bg-color: #05140f;
+            --card-bg: #0b1a14;
+            --card-border: #1d3a2d;
+            --text-color: #f7f2e8;
+            --subtext: #a8b7ac;
+            background:
+                radial-gradient(ellipse at 50% 0%, rgba(22, 101, 52, 0.32), transparent 46%),
+                radial-gradient(ellipse at 90% 30%, rgba(185, 28, 28, 0.12), transparent 36%),
+                var(--bg-color);
+        }
+        body.christmas-theme .eyebrow { color: #e6bd73; }
+        body.christmas-theme .brand-badge { background: rgba(185, 28, 28, 0.18); color: #fecaca; }
+        body.christmas-theme .btn-primary { background: linear-gradient(135deg, #b91c1c, #dc2626); box-shadow: 0 12px 30px -12px rgba(220, 38, 38, 0.65); }
+        body.christmas-theme .btn-primary:hover { background: linear-gradient(135deg, #991b1b, #b91c1c); }
+        body.christmas-theme .card,
+        body.christmas-theme .plan-card,
+        body.christmas-theme .price-band,
+        body.christmas-theme .proof-explain > div { border-color: var(--card-border); }
+        .xmas-banner {
+            display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap;
+            margin: 0 0 22px; padding: 16px 18px; border-radius: 16px;
+            border: 1px solid rgba(230, 189, 115, 0.35);
+            background: linear-gradient(135deg, rgba(185, 28, 28, 0.2), rgba(6, 44, 29, 0.72) 58%, rgba(230, 189, 115, 0.08));
+            box-shadow: 0 18px 45px -25px rgba(0, 0, 0, 0.9);
+        }
+        .xmas-banner-copy { min-width: 240px; flex: 1; }
+        .xmas-banner-copy strong { display: block; color: #fff7e8; font-size: 1.05rem; letter-spacing: -0.02em; }
+        .xmas-banner-copy span { display: block; color: #cdd8ce; font-size: 0.8rem; margin-top: 4px; line-height: 1.55; }
+        .xmas-banner-copy > .xmas-tag { display: inline-flex; margin-top: 0; }
+        .xmas-tag {
+            display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px;
+            color: #ffe2b0; font-size: 0.66rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+            background: rgba(185, 28, 28, 0.3); border: 1px solid rgba(230, 189, 115, 0.35);
+        }
+        .xmas-banner .xmas-cta { color: #ffe2b0; font-size: 0.78rem; font-weight: 700; white-space: nowrap; }
+        .xmas-banner .xmas-cta:hover { color: #fff; }
+        .xmas-offer-price { color: var(--subtext); font-size: 0.8em; font-weight: 500; }
+        .xmas-offer-price del { color: #b58b8b; text-decoration-thickness: 1.5px; margin-right: 5px; }
+        .xmas-offer-price strong { color: #ffe2b0; font-weight: 700; }
+        .hero-price del { color: #b58b8b; text-decoration-thickness: 1.5px; margin-right: 3px; }
+        .hero-price .xmas-tag { margin-right: 6px; }
+        .price-band > .xmas-tag { display: inline-flex; margin-bottom: 6px; }
+        .price-band del { color: #b58b8b; text-decoration-thickness: 1.5px; font-size: 0.58em; margin-right: 4px; }
+        .price-band b strong { color: #ffe2b0; }
+        .xmas-note { color: var(--subtext); font-size: 0.74rem; margin: -6px 0 18px; line-height: 1.55; }
+        .xmas-snow { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
+        .xmas-flake { position: absolute; top: -12px; color: rgba(255, 248, 231, 0.72); user-select: none; animation: xmasFall linear infinite; }
+        @keyframes xmasFall { to { transform: translate3d(var(--drift, 20px), 112vh, 0) rotate(360deg); } }
+        @media (prefers-reduced-motion: reduce) { .xmas-snow { display: none; } }
+        @media (max-width: 700px) { .xmas-banner { align-items: flex-start; } .xmas-banner .xmas-cta { margin-top: 2px; } }
     </style>
 </head>
-<body>
+<body class="christmas-theme">
+    <div id="xmasSnow" class="xmas-snow" aria-hidden="true"></div>
     <div id="landingScrollProgress"></div>
     <header class="navbar">
         <a href="/" class="brand">
@@ -687,11 +760,11 @@
             <span class="brand-badge">Workspace</span>
         </a>
         <nav class="nav-links">
-            <a href="#features">Features</a>
+            <a href="#features">Platform</a>
             <a href="#tour">Product tour</a>
-            <a href="#ai-proof">AI proofs</a>
+            <a href="#ai-proof">Verification</a>
             <a href="#pricing">Pricing</a>
-            <a href="#use-cases">Use cases</a>
+            <a href="#use-cases">Who it's for</a>
         </nav>
         <div class="nav-actions">
             <a href="/demo" style="color: var(--subtext); font-size: 0.92rem;">Live demo</a>
@@ -702,23 +775,31 @@
 
     <main class="container">
         <section class="hero">
-            <div class="eyebrow">Powered by Gemini AI Proof Auditing</div>
-            <h1>Automate Team Accountability with AI-Verified Proofs.</h1>
-            <p>Tasko is the ultimate workspace manager for modern teams. Assign tasks, track daily recurring routines, and let Gemini AI instantly verify employee proof uploads.</p>
+            <div class="xmas-banner reveal">
+                <div class="xmas-banner-copy">
+                    <span class="xmas-tag">🎄 Christmas Special</span>
+                    <strong>Make Your Workspace Merry &amp; Productive.</strong>
+                    <span>Celebrate Christmas with Tasko Flow. Get more done, manage your teams and experience smarter task management with our special festive pricing.</span>
+                </div>
+                <a href="#pricing" class="xmas-cta">See festive pricing →</a>
+            </div>
+            <div class="eyebrow">Intelligence Behind Every Operation</div>
+            <h1>Engineered for Control. Designed for Productivity.</h1>
+            <p>Tasko brings intelligent verification, workforce coordination and operational oversight into a unified workspace — giving organisations greater visibility and control over how work gets done.</p>
             <div class="hero-cta">
                 <a href="/app" class="btn-primary">Open Workspace</a>
                 <a href="/demo" class="btn-secondary">Try the live demo</a>
-                <a href="#features" class="btn-secondary">Explore features</a>
+                <a href="#features" class="btn-secondary">Explore the platform</a>
             </div>
             <div style="margin-top:16px; color:var(--subtext); font-size:0.8rem;">No signup for the demo · sample data only</div>
-            <div class="hero-price"><b>Free forever.</b> Flow: <b>₹149 / person / month</b> up to 50 people, or <b>₹7,999 / company / month</b> for 51–100 people.</div>
+            <div class="hero-price"><span class="xmas-tag">🎄 Christmas Special</span> <b>Free forever.</b> Flow: <del>₹{{ christmas.per_seat_reference_display }}</del> <b>₹{{ christmas.per_seat_price_display }} / person / month</b> up to 50 people, or <del>₹{{ christmas.company_reference_display }}</del> <b>₹{{ christmas.company_price_display }} / company / month</b> for 51–100 people. <span class="xmas-offer-price">30-day plans.</span></div>
         </section>
 
         <section id="tour">
             <div class="eyebrow reveal">See it before you sign up</div>
             <h2 class="section-title reveal">Your whole team, on one calm screen.</h2>
             <p class="reveal" style="color: var(--subtext); max-width: 700px; margin: -8px 0 24px;">
-                A real Tasko workspace: tasks, routines, AI proof checks, team state and Flow status —
+                A live Tasko Command Centre: operations, verification, workforce activity and Flow state —
                 without a single spreadsheet or status meeting.
             </p>
             <div class="shot-frame reveal">
@@ -734,34 +815,34 @@
         </section>
 
         <section id="features">
-            <div class="eyebrow reveal">Why Choose Tasko</div>
-            <h2 class="section-title reveal">Accountability that runs itself.</h2>
+            <div class="eyebrow reveal">The Tasko platform</div>
+            <h2 class="section-title reveal">Operational clarity, by design.</h2>
             <div class="grid-3">
                 <div class="card reveal">
                     <div class="feature-icon" style="font-size: 1.4rem;">✨</div>
-                    <h3>AI-driven proof validation</h3>
+                    <h3>Intelligent evidence verification</h3>
                     <p>Every submitted proof is checked against the task brief by Gemini in seconds, with a clear verdict and the reason behind it.</p>
                 </div>
                 <div class="card reveal">
                     <div class="feature-icon" style="font-size: 1.4rem;">💬</div>
-                    <h3>Channels, DMs and file sharing</h3>
+                    <h3>Workforce communication</h3>
                     <p>Dedicated channels, direct messages, @mentions and shared files — kept right next to the tasks, routines and people they belong to.</p>
                 </div>
                 <div class="card reveal">
                     <div class="feature-icon" style="font-size: 1.4rem;">🗂️</div>
-                    <h3>Task threads &amp; People Ops</h3>
+                    <h3>Operational threads &amp; People Ops</h3>
                     <p>Comment directly on tasks, and manage daily attendance, check-ins and leave requests without another HR tool.</p>
                 </div>
                 <div class="card reveal">
                     <div class="feature-icon" style="font-size: 1.4rem;">🔒</div>
-                    <h3>Granular Security</h3>
+                    <h3>Security by design</h3>
                     <p>Executive permission controls, secure session handling, per-workspace data isolation, and employee role/stance management built into the core.</p>
                 </div>
             </div>
         </section>
 
         <section id="ai-proof">
-            <div class="eyebrow reveal">How AI verification works</div>
+            <div class="eyebrow reveal">Intelligent evidence verification</div>
             <h2 class="section-title reveal">Upload a photo. Get a clear verdict.</h2>
             <p class="reveal" style="color:var(--subtext); max-width:760px; margin:-8px 0 24px;">
                 An employee uploads a fresh photo of completed work. Gemini compares that photo with the exact
@@ -794,7 +875,7 @@
         </section>
 
         <section id="use-cases">
-            <div class="eyebrow reveal">Target Audiences</div>
+            <div class="eyebrow reveal">Who it's for</div>
             <h2 class="section-title reveal">Built for teams that value output over excuses.</h2>
             <div class="audience-list">
                 <div class="audience-item reveal">
@@ -815,29 +896,33 @@
         </section>
 
         <section id="pricing">
-            <div class="eyebrow reveal">Free vs Flow · clear pricing</div>
+            <div class="eyebrow reveal">🎄 Christmas Special · Free vs Flow · clear pricing</div>
             <h2 class="section-title reveal">Start free. Upgrade when accountability needs more.</h2>
-            <p class="reveal" style="color:var(--subtext); max-width:720px; margin:-8px 0 20px;">
-                All Flow prices are shown in INR. Pay for the exact number of people in your workspace, or use the
-                flat company plan for 51–100 people. Manual 30-day renewal, no auto-debit.
+            <p class="reveal" style="color:var(--subtext); max-width:760px; margin:-8px 0 20px;">
+                Christmas pricing is shown in INR. Pay for the exact number of people in your workspace, or use
+                the flat company plan for 51–100 people. Flow is a 30-day plan, renewed manually; no auto-debit.
             </p>
             <div class="price-bands reveal">
                 <div class="price-band">
+                    <span class="xmas-tag">🎄 Christmas Special</span>
                     <span>Flow · up to 50 people</span>
-                    <b>₹149 <small>/ person / month</small></b>
+                    <b><del>₹{{ christmas.per_seat_reference_display }}</del> <strong>₹{{ christmas.per_seat_price_display }}</strong> <small>/ person / month</small></b>
                     <em>CEO included · the seats you buy are your Flow people limit</em>
                 </div>
                 <div class="price-band">
+                    <span class="xmas-tag">🎄 Christmas Special</span>
                     <span>Flow · 51–100 people</span>
-                    <b>₹7,999 <small>/ company / month</small></b>
+                    <b><del>₹{{ christmas.company_reference_display }}</del> <strong>₹{{ christmas.company_price_display }}</strong> <small>/ company / month</small></b>
                     <em>Flat company price · covers up to 100 people</em>
                 </div>
                 <div class="price-band">
+                    <span class="xmas-tag">🎄 Christmas Special</span>
                     <span>Flow · 100+ people</span>
                     <b>Custom <small>plan</small></b>
                     <em>Contact us for a custom Flow plan</em>
                 </div>
             </div>
+            <p class="xmas-note reveal">Struck-through prices are seasonal reference prices, not past charges. Checkout uses the festive price shown; Flow remains a 30-day plan.</p>
             <div class="compare-grid">
                 <div class="plan-card reveal">
                     <div class="plan-tag">Free</div>
@@ -858,7 +943,7 @@
                 <div class="plan-card flow reveal">
                     <div class="plan-tag">Flow</div>
                     <h3>For teams that run on accountability</h3>
-                    <div class="plan-price">₹149 <small>/ person / month · up to 50 people</small></div>
+                    <div class="plan-price"><del>₹{{ christmas.per_seat_reference_display }}</del> ₹{{ christmas.per_seat_price_display }} <small>/ person / month · up to 50 people</small></div>
                     <ul>
                         <li><b>Everything in Free, plus:</b></li>
                         <li>Daily routines that reset every morning</li>
@@ -866,14 +951,14 @@
                         <li>Channels, direct messages, @mentions and channel file sharing</li>
                         <li>Unlimited workspace AI proof checks (app-wide daily cap applies)</li>
                     </ul>
-                    <p class="plan-note">₹149/person/month up to 50 people · ₹7,999/company/month for 51–100 people. Manual 30-day renewal. No auto-debit. Pay securely through PayU.</p>
+                    <p class="plan-note">₹{{ christmas.per_seat_price_display }}/person/month up to 50 people · ₹{{ christmas.company_price_display }}/company/month for 51–100 people. Manual 30-day renewal. No auto-debit. Pay securely through PayU.</p>
                     <a href="/app" class="btn-primary" style="margin-top:8px;">Open Flow →</a>
                 </div>
             </div>
         </section>
 
         <section id="stories">
-            <div class="eyebrow reveal">Use case</div>
+            <div class="eyebrow reveal">Operational scenario</div>
             <h2 class="section-title reveal">A 10-person studio, one week with Tasko.</h2>
             <div class="story-grid">
                 <div class="story-card reveal">
@@ -902,49 +987,87 @@
             </div>
         </section>
 
-        <section id="creator">
+        <section id="leadership">
             <div class="creator-card reveal">
-                <div class="eyebrow">About the Creator</div>
-                <h2>Built by Bhavik and Tarun</h2>
+                <div class="eyebrow">Leadership</div>
+                <h2>Meet the Founders</h2>
                 <p class="creator-intro">
-                    Tasko was built by <strong>Bhavik</strong>, a young developer who loves to code, together with his father, <strong>Tarun</strong>.
+                    Tasko is led by a founder and co-founder with a shared focus on building intelligent
+                    workspace infrastructure — software that gives organisations clearer visibility and
+                    stronger control over how work gets done.
                 </p>
 
+                <div class="founders-grid">
+                    <div class="founder-card">
+                        <div class="founder-head">
+                            <div class="founder-monogram" aria-hidden="true">BJ</div>
+                            <div>
+                                <h3>Bhavik Jindal</h3>
+                                <div class="founder-role">Founder</div>
+                            </div>
+                        </div>
+                        <p>
+                            Driven by an obsession with technology and a vision for smarter workspaces, Bhavik Jindal
+                            founded Tasko at just 14 years of age. A technology enthusiast with a strong interest in
+                            software engineering and artificial intelligence, he set out to build more than another task
+                            manager — he envisioned an intelligent workspace designed to redefine how teams operate.
+                        </p>
+                    </div>
+
+                    <div class="founder-card">
+                        <div class="founder-head">
+                            <div class="founder-monogram" aria-hidden="true">TJ</div>
+                            <div>
+                                <h3>Tarun Jindal</h3>
+                                <div class="founder-role">Co-Founder</div>
+                            </div>
+                        </div>
+                        <p>
+                            Tarun Jindal is Co-Founder of Tasko and part of the company's founding leadership.
+                            Further profile details will be added here as the company's story grows.
+                        </p>
+                    </div>
+                </div>
+
+                <h3 class="founders-subtitle">Why Tasko exists</h3>
                 <div class="creator-grid">
                     <div class="creator-subcard">
                         <h3>Why We Built This</h3>
                         <p>
-                            Too many teams waste time chasing status updates or taking vague "done" messages on faith. We built Tasko to eliminate accountability friction—turning task assignment, daily routines, and proof verification into one transparent, automated system.
+                            Modern organisations lose time to status chasing and vague "done" messages. Tasko was
+                            created to replace that friction with intelligent evidence verification, structured
+                            operations and a verifiable audit trail.
                         </p>
                     </div>
 
                     <div class="creator-subcard">
-                        <h3>What Tasko Is & Why It's Useful</h3>
+                        <h3>What Tasko Is &amp; Why It's Useful</h3>
                         <p>
-                            Tasko gives busy teams one place to assign work, see who owns it and verify it was actually done.
-                            Managers set priorities and deadlines, employees submit photo proof, and Gemini AI checks each
-                            photo against the task brief with a clear verdict and reason. Teams can run daily routines,
-                            control permissions and chat in one workspace — with a complete activity trail. It is fast to
-                            set up, reliable day to day, and keeps each company's data isolated.
+                            Tasko is an intelligent work orchestration platform that unifies task assignment,
+                            AI-assisted evidence verification, workforce coordination and operational oversight.
+                            Managers set priorities and deadlines, employees submit photo proof, and Gemini AI
+                            evaluates each photo against the task brief with a clear verdict and reason. Teams can
+                            run daily routines, manage permissions, communicate in channels and review People Ops —
+                            all with a complete activity trail and workspace-level data isolation.
                         </p>
                         <p style="margin-top:10px; font-size:0.8em; color:var(--subtext);">
-                            For the technically curious: Flask, SQLite, JWT sessions and Gemini AI, deployed over HTTPS with
-                            per-workspace data isolation.
+                            Platform notes for the technically curious: Flask, SQLite, JWT sessions and Gemini AI,
+                            deployed over HTTPS with per-workspace data isolation.
                         </p>
                     </div>
 
                     <div class="creator-subcard">
-                        <h3>Agencies & Companies That Should Use It</h3>
+                        <h3>Who Tasko Is Built For</h3>
                         <ul>
-                            <li><strong>Creative, Marketing & Client Agencies:</strong> Verify campaign deliverables, design handoffs, and daily client operations without constant check-ins.</li>
-                            <li><strong>Software & Product Teams:</strong> Keep sprint tasks, bug fixes, and daily standup proofs organized in Kanban or list views.</li>
-                            <li><strong>Operations, Retail & Field Teams:</strong> Enforce opening/closing checklists and mandatory 24-hour routines with visual photo proof.</li>
-                            <li><strong>Fast-Growing Startups & SMBs:</strong> Onboard staff via Workspace ID, approve new hires, control role permissions, and keep a complete audit trail.</li>
+                            <li><strong>Creative, Marketing &amp; Client Agencies:</strong> Verify campaign deliverables, design handoffs, and daily client operations without constant check-ins.</li>
+                            <li><strong>Software &amp; Product Teams:</strong> Keep sprint tasks, bug fixes, and daily standup proofs organized in Kanban or list views.</li>
+                            <li><strong>Operations, Retail &amp; Field Teams:</strong> Enforce opening/closing checklists and mandatory 24-hour routines with visual photo proof.</li>
+                            <li><strong>Fast-Growing Startups &amp; SMBs:</strong> Onboard staff via Workspace ID, approve new hires, control role permissions, and keep a complete audit trail.</li>
                         </ul>
                     </div>
                 </div>
 
-                <a href="/app" class="creator-cta">Launch Tasko App →</a>
+                <a href="/app" class="creator-cta">Enter the Tasko workspace →</a>
             </div>
         </section>
     </main>
@@ -1030,6 +1153,22 @@
                 window.addEventListener("load", () => {
                     navigator.serviceWorker.register("/sw.js").catch(() => {});
                 });
+            }
+        })();
+        (function () {
+            const snow = document.getElementById("xmasSnow");
+            if (!snow || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+            for (let i = 0; i < 18; i++) {
+                const flake = document.createElement("span");
+                flake.className = "xmas-flake";
+                flake.textContent = i % 3 === 0 ? "✦" : "❄";
+                flake.style.left = Math.random() * 100 + "%";
+                flake.style.fontSize = (6 + Math.random() * 8) + "px";
+                flake.style.opacity = (0.18 + Math.random() * 0.36).toFixed(2);
+                flake.style.animationDuration = (18 + Math.random() * 18) + "s";
+                flake.style.animationDelay = (-Math.random() * 30) + "s";
+                flake.style.setProperty("--drift", (Math.random() * 80 - 40) + "px");
+                snow.appendChild(flake);
             }
         })();
     </script>

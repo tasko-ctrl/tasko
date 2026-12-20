@@ -193,19 +193,24 @@ def test_landing_and_app_pages(client):
     assert client.get("/api/does-not-exist").status_code == 404
     landing = client.get("/").get_data(as_text=True)
     for marker in ("id=\"tour\"", "/static/landing/dashboard.png", "id=\"ai-proof\"",
-                   "id=\"pricing\"", "id=\"stories\"", "/demo", "Free vs Flow",
+                   "id=\"pricing\"", "id=\"stories\"", "id=\"leadership\"", "/demo", "Free vs Flow",
                    "Everything in Free, plus:", "50/day up to 50 people",
-                   "For the technically curious", "Channels, DMs and file sharing are Flow-only",
+                   "Platform notes for the technically curious", "Channels, DMs and file sharing are Flow-only",
                    "Task comments and People Ops", "Upload a photo. Get a clear verdict.",
                    "What the AI checks", "What stays human", "Flow · up to 50 people",
-                   "₹149", "₹7,999", "the seats you buy are your Flow people limit"):
+                   "₹149", "₹7,999", "the seats you buy are your Flow people limit",
+                   "Christmas Special", "Make Your Workspace Merry",
+                   "Meet the Founders", "Bhavik Jindal", "Tarun Jindal",
+                   "₹199", "₹8,599", "reference prices"):
         assert marker in landing, marker
     app_page = client.get("/app").get_data(as_text=True)
     assert 'name="viewport"' in app_page
     assert "*, *::before, *::after { box-sizing: border-box; }" in app_page
     for marker in ('id="dashboardStats"', 'id="dashboardRecent"', "renderDashboardStats",
                    "permissionSummary", "createTaskBusy", "proofBusyTasks",
-                   "Needs review", 'id="launchScreen"', "launch-done", "Opening your workspace"):
+                   "Needs review", 'id="launchScreen"', "launch-done", "Opening your workspace",
+                   'id="flowChristmasBanner"', "TASKO_CHRISTMAS_OFFER", "christmasPriceHtml",
+                   "Christmas Special"):
         assert marker in app_page, marker
     demo = client.get("/demo")
     assert demo.status_code == 200
