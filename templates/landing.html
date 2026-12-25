@@ -915,6 +915,12 @@
         .download-card h3 { margin: 0; font-size: 1.05rem; color: var(--text-color); }
         .download-card p { margin: 0; color: var(--subtext); font-size: 0.8rem; line-height: 1.55; }
         .download-card .download-status { margin-top: auto; padding-top: 10px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #a8b7ac; }
+        .download-card.is-available { border-color: rgba(234, 179, 8, 0.45); background: linear-gradient(160deg, rgba(234, 179, 8, 0.085), var(--card-bg) 62%); }
+        .download-card .download-button { display: inline-flex; align-items: center; justify-content: center; margin-top: auto; padding: 10px 14px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 0.82rem; font-weight: 700; transition: background-color 0.2s ease, transform 0.2s ease; }
+        .download-card .download-button:hover { background: var(--evergreen-hover, #166534); transform: translateY(-1px); }
+        .download-meta { color: var(--subtext); font-size: 0.72rem; line-height: 1.5; }
+        .download-fineprint { color: var(--subtext); font-size: 0.68rem; line-height: 1.5; }
+        .download-checksum { margin-top: 8px; color: var(--subtext); font-size: 0.61rem; line-height: 1.45; word-break: break-all; }
         .download-note { margin-top: 16px; padding: 13px 16px; border: 1px solid rgba(230, 189, 115, 0.25); border-radius: 12px; color: #c9d5cb; font-size: 0.8rem; line-height: 1.6; background: rgba(6, 44, 29, 0.38); }
         @media (max-width: 900px) { .download-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
         @media (max-width: 520px) { .download-grid { grid-template-columns: 1fr; } }
@@ -1359,15 +1365,18 @@
             <div class="eyebrow reveal">Applications</div>
             <h2 class="section-title reveal">Tasko Goes Wherever You Work.</h2>
             <p class="reveal" style="color:var(--subtext); max-width:700px; margin:-8px 0 22px;">
-                One intelligent workspace. Every device. Native installers are in preparation; download buttons
-                will appear here only when a verified package is available.
+                One intelligent workspace. Every device. The Windows desktop installer is available now;
+                macOS, Android and iOS packages will appear here only when verified builds are available.
             </p>
             <div class="download-grid reveal">
-                <div class="download-card">
+                <div class="download-card is-available">
                     <span class="platform">Windows Desktop</span>
                     <h3>Tasko for Windows</h3>
                     <p>Native Tauri desktop window, secure session and desktop notifications.</p>
-                    <span class="download-status">Installer coming soon</span>
+                    <div class="download-meta">Version {{ windows_download.version }} · {{ windows_download.architecture }} · {{ '%.2f'|format(windows_download.size_bytes / 1048576) }} MB<br>{{ windows_download.requirements }}</div>
+                    <a class="download-button" href="/downloads/windows" download>Download for Windows</a>
+                    <span class="download-fineprint">Unsigned build — Windows SmartScreen may ask you to confirm.</span>
+                    <div class="download-checksum">SHA-256: {{ windows_download.sha256 }}</div>
                 </div>
                 <div class="download-card">
                     <span class="platform">macOS Desktop</span>
@@ -1389,7 +1398,7 @@
                 </div>
             </div>
             <div class="download-note reveal">
-                <b>Available today:</b> Tasko is installable as a Progressive Web App on Windows, macOS, Android
+                <b>Also available:</b> Tasko is installable as a Progressive Web App on Windows, macOS, Android
                 and iOS. Open <a href="/app" style="color:#e6bd73;">the workspace</a>, then choose
                 <b>Settings → Appearance → Install Tasko</b>. On iPhone/iPad, use Safari → Share → Add to Home Screen.
             </div>

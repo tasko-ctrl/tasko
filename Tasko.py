@@ -248,6 +248,18 @@ CHRISTMAS_OFFER = {
     "note": "New Year display price. Flow is sold in 30-day periods; struck-through prices are seasonal reference prices, not past charges.",
 }
 
+# Public Windows installer metadata. The binary lives in static/downloads and
+# is delivered through /downloads/windows as an attachment.
+WINDOWS_DOWNLOAD = {
+    "filename": "Tasko-Workspace-0.1.0-x64-setup.exe",
+    "version": "0.1.0",
+    "architecture": "x64",
+    "size_bytes": 1897144,
+    "sha256": "4665975c76aaa4f48b018163d04424d6e05d8cb7a0ee835c4ab7dc3d2b86e541",
+    "signed": False,
+    "requirements": "Windows 10/11 · 64-bit · WebView2",
+}
+
 # Public activity display switches from illustrative values to real aggregates
 # only after the workspace reaches this many registered accounts.
 REAL_STATISTICS_THRESHOLD = 1000
@@ -9737,9 +9749,24 @@ def public_stats():
     })
 
 
+@app.route("/downloads/windows")
+def download_windows():
+    """Serve the real Windows installer as a named attachment."""
+    path = os.path.join(BASE_DIR, "static", "downloads", WINDOWS_DOWNLOAD["filename"])
+    if not os.path.isfile(path):
+        abort(404)
+    return send_file(
+        path,
+        as_attachment=True,
+        download_name=WINDOWS_DOWNLOAD["filename"],
+        mimetype="application/vnd.microsoft.portable-executable",
+        max_age=0,
+    )
+
+
 @app.route("/")
 def landing_page():
-    return render_template("landing.html", christmas=CHRISTMAS_OFFER)
+    return render_template("landing.html", christmas=CHRISTMAS_OFFER, windows_download=WINDOWS_DOWNLOAD)
 
 
 DEMO_HTML = r"""<!DOCTYPE html>
