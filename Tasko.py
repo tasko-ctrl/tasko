@@ -1829,7 +1829,9 @@ def build_payu_payment_params(user, billing_mode, headcount_tier, seats, seat_li
         "udf3": headcount_tier or "",
         "udf4": str(int(seat_limit)),
         "udf5": str(int(seats)),
-        "service_provider": "payu_paisa",
+        # Do not send the legacy service_provider=payu_paisa field. PayU's hosted
+        # checkout does not need it, and it can break salt lookup during payment
+        # ("Salt could not be fetched from CO"). It is not part of the signed hash.
     }
     phone = str(user.get("phone") or "") if isinstance(user, dict) else str(user["phone"] or "")
     if phone:
