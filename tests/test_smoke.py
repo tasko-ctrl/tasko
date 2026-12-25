@@ -212,15 +212,15 @@ def test_landing_and_app_pages(client):
     assert landing.count('data-panel=') == 4
     assert 'href="/downloads/windows"' in landing
     assert "Download for Windows" in landing
-    assert "Version 0.1.0 · x64 · 1.81 MB" in landing
+    assert "Version 0.1.0 · x64 · 1.80 MB" in landing
     installer = client.get("/downloads/windows")
     assert installer.status_code == 200
     assert installer.mimetype == "application/vnd.microsoft.portable-executable"
     assert "attachment" in installer.headers.get("Content-Disposition", "")
     assert "Tasko-Workspace-0.1.0-x64-setup.exe" in installer.headers.get("Content-Disposition", "")
-    assert len(installer.data) == 1897144
+    assert len(installer.data) == 1888612
     assert hashlib.sha256(installer.data).hexdigest() == (
-        "4665975c76aaa4f48b018163d04424d6e05d8cb7a0ee835c4ab7dc3d2b86e541")
+        "07585e8d5da654be5fdb1328f65487c9472f18a5c93a3f33c473e9e9299d15c7")
     app_page = client.get("/app").get_data(as_text=True)
     assert 'name="viewport"' in app_page
     assert "*, *::before, *::after { box-sizing: border-box; }" in app_page

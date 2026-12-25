@@ -254,8 +254,8 @@ WINDOWS_DOWNLOAD = {
     "filename": "Tasko-Workspace-0.1.0-x64-setup.exe",
     "version": "0.1.0",
     "architecture": "x64",
-    "size_bytes": 1897144,
-    "sha256": "4665975c76aaa4f48b018163d04424d6e05d8cb7a0ee835c4ab7dc3d2b86e541",
+    "size_bytes": 1888612,
+    "sha256": "07585e8d5da654be5fdb1328f65487c9472f18a5c93a3f33c473e9e9299d15c7",
     "signed": False,
     "requirements": "Windows 10/11 · 64-bit · WebView2",
 }
