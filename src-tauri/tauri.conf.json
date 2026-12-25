@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tasko Workspace",
+  "version": "0.1.0",
+  "identifier": "com.taskoworkspace.desktop",
+  "build": {
+    "frontendDist": "https://taskoworkspace.up.railway.app/app",
+    "devUrl": "https://taskoworkspace.up.railway.app/app"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Tasko Workspace",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ]
+  }
+}
