@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="christmas">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <script>document.documentElement.classList.add("js");</script>
     <title>Tasko Workspace — Engineered for Control. Designed for Productivity.</title>
     <meta name="description" content="Tasko brings intelligent evidence verification, workforce coordination and operational oversight into a unified workspace.">
-    <meta name="theme-color" content="#07090e">
+    <meta name="theme-color" content="#0F172A">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Tasko">
@@ -696,58 +696,129 @@
             .proof-grid, .compare-grid, .story-grid { grid-template-columns: 1fr; }
         }
 
-        /* Christmas special */
-        body.christmas-theme {
-            --bg-color: #05140f;
-            --card-bg: #0b1a14;
-            --card-border: #1d3a2d;
-            --text-color: #f7f2e8;
-            --subtext: #a8b7ac;
+        /* Christmas special — lightweight, scoped, and toggled from <html data-theme="christmas"> */
+        :root[data-theme="christmas"] {
+            --bg-color: #0F172A;
+            --card-bg: #111C2E;
+            --card-border: #24344D;
+            --text-color: #F8FAFC;
+            --subtext: #A8B5C8;
+            --accent: #14532D;
+            --accent-hover: #166534;
+            --evergreen: #14532D;
+            --evergreen-hover: #166534;
+            --champagne: #EAB308;
+            --gold-soft: #FEFCE8;
+            --gold-border: #FDE047;
+            --cranberry: #B91C1C;
+            --snow: #F8FAFC;
+            --slate: #0F172A;
+            color-scheme: dark;
+        }
+        :root[data-theme="christmas"] body {
             background:
-                radial-gradient(ellipse at 50% 0%, rgba(22, 101, 52, 0.32), transparent 46%),
-                radial-gradient(ellipse at 90% 30%, rgba(185, 28, 28, 0.12), transparent 36%),
+                radial-gradient(ellipse at 50% -10%, rgba(20, 83, 45, 0.22), transparent 46%),
+                radial-gradient(ellipse at 100% 20%, rgba(234, 179, 8, 0.055), transparent 34%),
                 var(--bg-color);
         }
-        body.christmas-theme .eyebrow { color: #e6bd73; }
-        body.christmas-theme .brand-badge { background: rgba(185, 28, 28, 0.18); color: #fecaca; }
-        body.christmas-theme .btn-primary { background: linear-gradient(135deg, #b91c1c, #dc2626); box-shadow: 0 12px 30px -12px rgba(220, 38, 38, 0.65); }
-        body.christmas-theme .btn-primary:hover { background: linear-gradient(135deg, #991b1b, #b91c1c); }
-        body.christmas-theme .card,
-        body.christmas-theme .plan-card,
-        body.christmas-theme .price-band,
-        body.christmas-theme .proof-explain > div { border-color: var(--card-border); }
+        :root[data-theme="christmas"] body::before { background: radial-gradient(circle, rgba(20, 83, 45, 0.28), transparent 68%); }
+        :root[data-theme="christmas"] body::after { background: radial-gradient(circle, rgba(234, 179, 8, 0.12), transparent 68%); }
+        :root[data-theme="christmas"] .eyebrow { color: var(--champagne); }
+        :root[data-theme="christmas"] .brand-badge { background: rgba(234, 179, 8, 0.12); color: var(--gold-border); border-color: rgba(234, 179, 8, 0.35); }
+        :root[data-theme="christmas"] .brand > span:first-of-type {
+            background-image: linear-gradient(100deg, #F8FAFC 0%, #FEF3C7 45%, #EAB308 68%, #F8FAFC 100%);
+        }
+        :root[data-theme="christmas"] .btn-primary { background: var(--evergreen); box-shadow: 0 12px 30px -16px rgba(0, 0, 0, 0.75); }
+        :root[data-theme="christmas"] .btn-primary:hover { background: var(--evergreen-hover); }
+        :root[data-theme="christmas"] .nav-links a::after { background: linear-gradient(90deg, var(--champagne), var(--evergreen)); }
+        :root[data-theme="christmas"] .hero::before { background: radial-gradient(circle, rgba(20, 83, 45, 0.30), transparent 70%); }
+        :root[data-theme="christmas"] .hero::after { background: radial-gradient(circle, rgba(234, 179, 8, 0.10), transparent 70%); }
+        :root[data-theme="christmas"] .hero h1 {
+            background-image: linear-gradient(100deg, #F8FAFC 0%, #FEF3C7 30%, #EAB308 50%, #F8FAFC 72%, #FEF3C7 100%);
+        }
+        :root[data-theme="christmas"] .section-title::after { background: linear-gradient(90deg, var(--champagne), var(--evergreen)); }
+        :root[data-theme="christmas"] .founder-card { background: linear-gradient(160deg, rgba(234, 179, 8, 0.055), var(--card-bg)); border-color: var(--card-border); }
+        :root[data-theme="christmas"] .founder-monogram { background: linear-gradient(145deg, var(--evergreen), var(--evergreen-hover)); }
+        :root[data-theme="christmas"] .founder-role,
+        :root[data-theme="christmas"] .founders-subtitle { color: var(--champagne); }
+        :root[data-theme="christmas"] .proof-card,
+        :root[data-theme="christmas"] .verdict-card { background: var(--card-bg); }
+        :root[data-theme="christmas"] .proof-photo .tag,
+        :root[data-theme="christmas"] .proof-steps > li > b { background: rgba(20, 83, 45, 0.5); border-color: rgba(234, 179, 8, 0.35); color: var(--gold-border); }
+        :root[data-theme="christmas"] .plan-card.flow { border-color: rgba(234, 179, 8, 0.30); box-shadow: none; background: var(--card-bg); }
+        :root[data-theme="christmas"] .story-card .step { color: var(--champagne); }
+        :root[data-theme="christmas"] .story-banner { border-color: rgba(234, 179, 8, 0.25); background: rgba(234, 179, 8, 0.055); color: var(--subtext); }
+        :root[data-theme="christmas"] .audience-num { background: rgba(20, 83, 45, 0.35); border-color: rgba(234, 179, 8, 0.30); color: var(--gold-border); }
+        :root[data-theme="christmas"] .shot-caption a { color: var(--champagne); }
+        :root[data-theme="christmas"] .hero-price { color: var(--subtext); }
+        :root[data-theme="christmas"] .hero-price b { color: var(--text-color); }
+        :root[data-theme="christmas"] .activity-card .activity-value { color: var(--text-color); }
+        :root[data-theme="christmas"] .activity-live { color: var(--subtext); }
+        :root[data-theme="christmas"] .download-card .platform { color: var(--champagne); }
+        :root[data-theme="christmas"] .download-note { border-color: rgba(234, 179, 8, 0.25); background: rgba(20, 83, 45, 0.20); color: var(--subtext); }
+        :root[data-theme="christmas"] footer a { color: var(--gold-border) !important; }
+        :root[data-theme="christmas"] ::selection { background: rgba(20, 83, 45, 0.85); color: #fff; }
+
+        /* Announcement: evergreen base, white copy, gold CTA only. */
         .xmas-banner {
             display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap;
             margin: 0 0 22px; padding: 16px 18px; border-radius: 16px;
-            border: 1px solid rgba(230, 189, 115, 0.35);
-            background: linear-gradient(135deg, rgba(185, 28, 28, 0.2), rgba(6, 44, 29, 0.72) 58%, rgba(230, 189, 115, 0.08));
-            box-shadow: 0 18px 45px -25px rgba(0, 0, 0, 0.9);
+            border: 1px solid rgba(234, 179, 8, 0.35);
+            background: #14532D;
+            box-shadow: 0 18px 45px -32px rgba(0, 0, 0, 0.85);
         }
         .xmas-banner-copy { min-width: 240px; flex: 1; }
-        .xmas-banner-copy strong { display: block; color: #fff7e8; font-size: 1.05rem; letter-spacing: -0.02em; }
-        .xmas-banner-copy span { display: block; color: #cdd8ce; font-size: 0.8rem; margin-top: 4px; line-height: 1.55; }
+        .xmas-banner-copy strong { display: block; color: #F8FAFC; font-size: 1.05rem; letter-spacing: -0.02em; }
+        .xmas-banner-copy span { display: block; color: rgba(248, 250, 252, 0.86); font-size: 0.8rem; margin-top: 4px; line-height: 1.55; }
         .xmas-banner-copy > .xmas-tag { display: inline-flex; margin-top: 0; }
+        .xmas-banner .xmas-cta { color: #EAB308; font-size: 0.78rem; font-weight: 700; white-space: nowrap; }
+        .xmas-banner .xmas-cta:hover { color: #FDE047; }
+
+        /* Small cranberry discount pill; white text gives AA contrast. */
         .xmas-tag {
             display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px;
-            color: #ffe2b0; font-size: 0.66rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
-            background: rgba(185, 28, 28, 0.3); border: 1px solid rgba(230, 189, 115, 0.35);
+            color: #FFFFFF; font-size: 0.66rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+            background: #B91C1C; border: 1px solid #B91C1C;
         }
-        .xmas-banner .xmas-cta { color: #ffe2b0; font-size: 0.78rem; font-weight: 700; white-space: nowrap; }
-        .xmas-banner .xmas-cta:hover { color: #fff; }
+        .xmas-banner .xmas-tag { background: #EAB308; color: #0F172A; border-color: #EAB308; }
         .xmas-offer-price { color: var(--subtext); font-size: 0.8em; font-weight: 500; }
-        .xmas-offer-price del { color: #b58b8b; text-decoration-thickness: 1.5px; margin-right: 5px; }
-        .xmas-offer-price strong { color: #ffe2b0; font-weight: 700; }
-        .hero-price del { color: #b58b8b; text-decoration-thickness: 1.5px; margin-right: 3px; }
+        .xmas-offer-price del,
+        .hero-price del,
+        .price-band del { color: #94A3B8; text-decoration-thickness: 1.5px; }
+        .xmas-offer-price del { margin-right: 5px; }
+        .hero-price del { margin-right: 3px; }
+        :root[data-theme="christmas"] .xmas-offer-price strong { color: #EAB308; font-weight: 700; }
         .hero-price .xmas-tag { margin-right: 6px; }
         .price-band > .xmas-tag { display: inline-flex; margin-bottom: 6px; }
-        .price-band del { color: #b58b8b; text-decoration-thickness: 1.5px; font-size: 0.58em; margin-right: 4px; }
-        .price-band b strong { color: #ffe2b0; }
+        .price-band del { font-size: 0.58em; margin-right: 4px; }
+        :root[data-theme="christmas"] .price-band b strong { color: #EAB308; }
         .xmas-note { color: var(--subtext); font-size: 0.74rem; margin: -6px 0 18px; line-height: 1.55; }
-        .xmas-snow { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
-        .xmas-flake { position: absolute; top: -12px; color: rgba(255, 248, 231, 0.72); user-select: none; animation: xmasFall linear infinite; will-change: transform; }
+
+        /* Only the two Flow tiers with real festive prices get the evergreen treatment. */
+        :root[data-theme="christmas"] #pricing .price-band:nth-child(1),
+        :root[data-theme="christmas"] #pricing .price-band:nth-child(2) {
+            border-color: var(--evergreen);
+            background: linear-gradient(160deg, rgba(20, 83, 45, 0.36), var(--card-bg) 58%);
+            box-shadow: inset 0 1px 0 rgba(234, 179, 8, 0.16);
+        }
+        :root[data-theme="christmas"] #pricing .price-band:nth-child(1) b strong,
+        :root[data-theme="christmas"] #pricing .price-band:nth-child(2) b strong { color: var(--champagne); }
+
+        /* Quiet snow; gone with the theme. */
+        .xmas-snow { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; opacity: 0.58; }
+        .xmas-flake { position: absolute; top: -12px; color: rgba(248, 250, 252, 0.55); user-select: none; animation: xmasFall linear infinite; will-change: transform; }
         @keyframes xmasFall { to { transform: translate3d(var(--drift, 20px), 112vh, 0) rotate(360deg); } }
         @media (prefers-reduced-motion: reduce) { .xmas-snow { display: none; } }
         @media (max-width: 700px) { .xmas-banner { align-items: flex-start; } .xmas-banner .xmas-cta { margin-top: 2px; } }
+
+        /* Turn the season off by removing data-theme from <html> (or set data-theme="default"). */
+        :root:not([data-theme="christmas"]) .xmas-banner,
+        :root:not([data-theme="christmas"]) .xmas-tag,
+        :root:not([data-theme="christmas"]) .xmas-note,
+        :root:not([data-theme="christmas"]) .xmas-inline,
+        :root:not([data-theme="christmas"]) .xmas-snow { display: none !important; }
+        :root:not([data-theme="christmas"]) .price-band del,
+        :root:not([data-theme="christmas"]) .hero-price del { display: none; }
 
         /* Global activity */
         .activity-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; max-width: 760px; margin: 0 0 18px; }
@@ -774,7 +845,7 @@
         @media (max-width: 520px) { .download-grid { grid-template-columns: 1fr; } }
     </style>
 </head>
-<body class="christmas-theme">
+<body>
     <div id="xmasSnow" class="xmas-snow" aria-hidden="true"></div>
     <div id="landingScrollProgress"></div>
     <header class="navbar">
@@ -920,10 +991,10 @@
         </section>
 
         <section id="pricing">
-            <div class="eyebrow reveal">🎄 Christmas Special · Free vs Flow · clear pricing</div>
+            <div class="eyebrow reveal"><span class="xmas-inline">🎄 Christmas Special · </span>Free vs Flow · clear pricing</div>
             <h2 class="section-title reveal">Start free. Upgrade when accountability needs more.</h2>
             <p class="reveal" style="color:var(--subtext); max-width:760px; margin:-8px 0 20px;">
-                Christmas pricing is shown in INR. Pay for the exact number of people in your workspace, or use
+                Flow pricing is shown in INR. Pay for the exact number of people in your workspace, or use
                 the flat company plan for 51–100 people. Flow is a 30-day plan, renewed manually; no auto-debit.
             </p>
             <div class="price-bands reveal">
@@ -940,7 +1011,6 @@
                     <em>Flat company price · covers up to 100 people</em>
                 </div>
                 <div class="price-band">
-                    <span class="xmas-tag">🎄 Christmas Special</span>
                     <span>Flow · 100+ people</span>
                     <b>Custom <small>plan</small></b>
                     <em>Contact us for a custom Flow plan</em>
@@ -1264,13 +1334,13 @@
         (function () {
             const snow = document.getElementById("xmasSnow");
             if (!snow || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-            for (let i = 0; i < 18; i++) {
+            for (let i = 0; i < 12; i++) {
                 const flake = document.createElement("span");
                 flake.className = "xmas-flake";
                 flake.textContent = i % 3 === 0 ? "✦" : "❄";
                 flake.style.left = Math.random() * 100 + "%";
                 flake.style.fontSize = (6 + Math.random() * 8) + "px";
-                flake.style.opacity = (0.18 + Math.random() * 0.36).toFixed(2);
+                flake.style.opacity = (0.12 + Math.random() * 0.22).toFixed(2);
                 flake.style.animationDuration = (18 + Math.random() * 18) + "s";
                 flake.style.animationDelay = (-Math.random() * 30) + "s";
                 flake.style.setProperty("--drift", (Math.random() * 80 - 40) + "px");

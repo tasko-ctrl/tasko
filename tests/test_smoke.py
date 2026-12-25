@@ -203,6 +203,10 @@ def test_landing_and_app_pages(client):
                    "Meet the Founders", "Bhavik Jindal", "Tarun Jindal",
                    "₹199", "₹8,599", "reference prices"):
         assert marker in landing, marker
+    assert '<html lang="en" data-theme="christmas">' in landing
+    assert ':root[data-theme="christmas"]' in landing
+    assert ':root:not([data-theme="christmas"]) .xmas-banner' in landing
+    assert 'background: #14532D;' in landing
     app_page = client.get("/app").get_data(as_text=True)
     assert 'name="viewport"' in app_page
     assert "*, *::before, *::after { box-sizing: border-box; }" in app_page
