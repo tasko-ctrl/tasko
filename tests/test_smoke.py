@@ -199,14 +199,14 @@ def test_landing_and_app_pages(client):
                    "Task comments and People Ops", "Upload a photo. Get a clear verdict.",
                    "What the AI checks", "What stays human", "Flow · up to 50 people",
                    "₹149", "₹7,999", "the seats you buy are your Flow people limit",
-                   "Christmas Special", "Make Your Workspace Merry",
+                   "New Year 2027", "Make Your Workspace Ready for the New Year",
                    "Meet the Founders", "Bhavik Jindal", "Tarun Jindal",
                    "₹199", "₹8,599", "reference prices"):
         assert marker in landing, marker
-    assert '<html lang="en" data-theme="christmas">' in landing
-    assert ':root[data-theme="christmas"]' in landing
-    assert ':root:not([data-theme="christmas"]) .xmas-banner' in landing
-    assert 'background: #14532D;' in landing
+    assert '<html lang="en" data-theme="newyear">' in landing
+    assert ':root[data-theme="newyear"]' in landing
+    assert ':root:not([data-theme="newyear"]) .xmas-banner' in landing
+    assert 'background: linear-gradient(135deg, #0B1F3A, #12305B);' in landing
     app_page = client.get("/app").get_data(as_text=True)
     assert 'name="viewport"' in app_page
     assert "*, *::before, *::after { box-sizing: border-box; }" in app_page
@@ -214,14 +214,14 @@ def test_landing_and_app_pages(client):
                    "permissionSummary", "createTaskBusy", "proofBusyTasks",
                    "Needs review", 'id="launchScreen"', "launch-done", "Opening your workspace",
                    'id="flowChristmasBanner"', "TASKO_CHRISTMAS_OFFER", "christmasPriceHtml",
-                   "Christmas Special"):
+                   "New Year 2027"):
         assert marker in app_page, marker
     assert 'id="workflowBuilderCard"' in app_page
     assert 'id="scheduledOpList"' in app_page
     assert 'id="schedulingSection"' not in app_page
     assert 'id="navScheduling"' not in app_page
     assert app_page.index('id="workflowBuilderCard"') < app_page.index('id="approvalsSection"')
-    assert '<html lang="en" data-theme="christmas">' in app_page
+    assert '<html lang="en" data-theme="newyear">' in app_page
     assert '--champagne-ink: #EAB308;' in app_page
     assert '--accent: #14532D;' in app_page
     assert '.card.is-tilting' not in app_page

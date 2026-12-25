@@ -236,7 +236,7 @@ FLOW_PLAN_DAYS = 30              # a confirmed Flow plan runs for 30 days
 # historical price, and are labelled that way in the UI.
 CHRISTMAS_OFFER = {
     "active": True,
-    "label": "CHRISTMAS SPECIAL",
+    "label": "NEW YEAR 2027",
     "per_seat_reference": 199,
     "per_seat_reference_display": "199",
     "per_seat_price": FLOW_PER_SEAT_PRICE,
@@ -245,7 +245,7 @@ CHRISTMAS_OFFER = {
     "company_reference_display": "8,599",
     "company_price": FLOW_COMPANY_PRICES["51-100"],
     "company_price_display": f"{FLOW_COMPANY_PRICES['51-100']:,}",
-    "note": "Festive display price. Flow is sold in 30-day periods; struck-through prices are seasonal reference prices, not past charges.",
+    "note": "New Year display price. Flow is sold in 30-day periods; struck-through prices are seasonal reference prices, not past charges.",
 }
 
 # Public activity display switches from illustrative values to real aggregates
@@ -2689,7 +2689,7 @@ def server_error(err):
 
 HTML_TEMPLATE = r"""
 <!DOCTYPE html>
-<html lang="en" data-theme="christmas">
+<html lang="en" data-theme="newyear">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -3622,8 +3622,8 @@ HTML_TEMPLATE = r"""
         .dash-recent-item:last-child { border-bottom: 0; }
         .dash-recent-item span { color: var(--subtext); white-space: nowrap; }
 
-        /* --- Full-app Christmas theme — same palette as the landing page --- */
-        :root[data-theme="christmas"] {
+        /* --- Full-app New Year theme — same palette as the landing page --- */
+        :root[data-theme="newyear"] {
             --evergreen: #14532D;
             --evergreen-hover: #166534;
             --champagne: #EAB308;
@@ -3631,24 +3631,27 @@ HTML_TEMPLATE = r"""
             --snow: #F8FAFC;
             --deep-slate: #0F172A;
         }
-        :root[data-theme="christmas"] body:not(.light-theme) {
-            --bg-color: #0F172A;
-            --sidebar-bg: #0B1324;
-            --card-bg: #111C2E;
-            --card-hover: #152238;
+        :root[data-theme="newyear"] body:not(.light-theme) {
+            --bg-color: #071426;
+            --sidebar-bg: #0A1628;
+            --card-bg: #0E1C30;
+            --card-hover: #13243B;
             --text-color: #F8FAFC;
-            --border-color: #24344D;
-            --input-bg: #0B1424;
-            --subtext: #A8B5C8;
+            --border-color: #243754;
+            --input-bg: #0A1729;
+            --subtext: #B0BDD0;
             --accent: #14532D;
             --accent-hover: #166534;
             --champagne-ink: #EAB308;
             --gold-border: #FDE047;
             background-image:
-                radial-gradient(1100px 620px at 10% -14%, rgba(20, 83, 45, 0.18), transparent 62%),
-                radial-gradient(900px 520px at 108% 8%, rgba(234, 179, 8, 0.055), transparent 58%);
+                radial-gradient(circle at 12% 18%, rgba(253, 224, 71, 0.55) 0 1px, transparent 1.8px),
+                radial-gradient(circle at 78% 12%, rgba(248, 250, 252, 0.40) 0 1px, transparent 1.8px),
+                radial-gradient(circle at 42% 35%, rgba(253, 224, 71, 0.30) 0 1px, transparent 1.8px),
+                radial-gradient(1100px 620px at 10% -14%, rgba(30, 64, 175, 0.20), transparent 62%),
+                radial-gradient(900px 520px at 108% 8%, rgba(234, 179, 8, 0.075), transparent 58%);
         }
-        :root[data-theme="christmas"] body.light-theme {
+        :root[data-theme="newyear"] body.light-theme {
             --bg-color: #F8FAFC;
             --sidebar-bg: #F1F5F9;
             --card-bg: #FFFFFF;
@@ -3662,42 +3665,42 @@ HTML_TEMPLATE = r"""
             --champagne-ink: #854D0E;
             --gold-border: #A16207;
             background-image:
-                radial-gradient(1100px 620px at 10% -14%, rgba(20, 83, 45, 0.06), transparent 62%),
+                radial-gradient(1100px 620px at 10% -14%, rgba(30, 64, 175, 0.055), transparent 62%),
                 radial-gradient(900px 520px at 108% 8%, rgba(234, 179, 8, 0.05), transparent 58%);
         }
-        :root[data-theme="christmas"] .main-content::before { background: radial-gradient(circle at center, rgba(20, 83, 45, 0.10), transparent 68%); }
-        :root[data-theme="christmas"] .main-content::after { background: radial-gradient(circle at center, rgba(234, 179, 8, 0.055), transparent 68%); }
-        :root[data-theme="christmas"] .eyebrow { color: var(--champagne-ink); }
-        :root[data-theme="christmas"] .flow-eyebrow { color: var(--champagne-ink); }
-        :root[data-theme="christmas"] body:not(.light-theme) a,
-        :root[data-theme="christmas"] body:not(.light-theme) .chat-files a,
-        :root[data-theme="christmas"] body:not(.light-theme) .notif-link-btn { color: var(--champagne-ink); }
-        :root[data-theme="christmas"] .cmd-item:hover,
-        :root[data-theme="christmas"] .cmd-item.selected { background: rgba(234, 179, 8, 0.10); color: var(--champagne-ink); }
-        :root[data-theme="christmas"] .nav-item::after { background: var(--champagne); }
-        :root[data-theme="christmas"] .nav-item.active { background: rgba(234, 179, 8, 0.08); box-shadow: inset 0 0 0 1px rgba(234, 179, 8, 0.18); }
-        :root[data-theme="christmas"] .avatar { background: linear-gradient(135deg, var(--evergreen), var(--evergreen-hover)); }
-        :root[data-theme="christmas"] body:not(.light-theme) .card:hover { border-color: rgba(234, 179, 8, 0.28); box-shadow: 0 16px 45px -18px rgba(0, 0, 0, 0.55); }
-        :root[data-theme="christmas"] body:not(.light-theme) button:hover { box-shadow: 0 8px 25px rgba(0, 0, 0, 0.32); }
-        :root[data-theme="christmas"] input:focus, :root[data-theme="christmas"] select:focus, :root[data-theme="christmas"] textarea:focus {
+        :root[data-theme="newyear"] .main-content::before { background: radial-gradient(circle at center, rgba(30, 64, 175, 0.11), transparent 68%); }
+        :root[data-theme="newyear"] .main-content::after { background: radial-gradient(circle at center, rgba(234, 179, 8, 0.07), transparent 68%); }
+        :root[data-theme="newyear"] .eyebrow { color: var(--champagne-ink); }
+        :root[data-theme="newyear"] .flow-eyebrow { color: var(--champagne-ink); }
+        :root[data-theme="newyear"] body:not(.light-theme) a,
+        :root[data-theme="newyear"] body:not(.light-theme) .chat-files a,
+        :root[data-theme="newyear"] body:not(.light-theme) .notif-link-btn { color: var(--champagne-ink); }
+        :root[data-theme="newyear"] .cmd-item:hover,
+        :root[data-theme="newyear"] .cmd-item.selected { background: rgba(234, 179, 8, 0.10); color: var(--champagne-ink); }
+        :root[data-theme="newyear"] .nav-item::after { background: var(--champagne); }
+        :root[data-theme="newyear"] .nav-item.active { background: rgba(234, 179, 8, 0.08); box-shadow: inset 0 0 0 1px rgba(234, 179, 8, 0.18); }
+        :root[data-theme="newyear"] .avatar { background: linear-gradient(135deg, #1D3557, #0F2740); color: var(--gold-border); border: 1px solid rgba(234, 179, 8, 0.28); }
+        :root[data-theme="newyear"] body:not(.light-theme) .card:hover { border-color: rgba(234, 179, 8, 0.28); box-shadow: 0 16px 45px -18px rgba(0, 0, 0, 0.55); }
+        :root[data-theme="newyear"] body:not(.light-theme) button:hover { box-shadow: 0 8px 25px rgba(0, 0, 0, 0.32); }
+        :root[data-theme="newyear"] input:focus, :root[data-theme="newyear"] select:focus, :root[data-theme="newyear"] textarea:focus {
             border-color: var(--champagne-ink);
             box-shadow: 0 0 0 4px rgba(234, 179, 8, 0.16), 0 4px 12px rgba(0, 0, 0, 0.22);
         }
-        :root[data-theme="christmas"] .flow-hero { background: linear-gradient(135deg, rgba(20, 83, 45, 0.30), var(--card-bg) 58%); }
-        :root[data-theme="christmas"] .flow-hero, :root[data-theme="christmas"] .xmas-flow-banner { border-color: rgba(234, 179, 8, 0.28); }
-        :root[data-theme="christmas"] .flow-tier:hover { border-color: var(--champagne-ink); }
-        :root[data-theme="christmas"] .flow-tier.selected { border-color: var(--champagne-ink); background: rgba(20, 83, 45, 0.30); box-shadow: inset 0 0 0 1px rgba(234, 179, 8, 0.45); }
-        :root[data-theme="christmas"] .flow-mode-btn.selected { border-color: var(--champagne-ink); background: rgba(20, 83, 45, 0.30); }
-        :root[data-theme="christmas"] .contact-cta:hover { background: var(--evergreen-hover); }
-        :root[data-theme="christmas"] .intro-icon { color: var(--champagne-ink); }
+        :root[data-theme="newyear"] .flow-hero { background: linear-gradient(135deg, rgba(234, 179, 8, 0.14), var(--card-bg) 58%); }
+        :root[data-theme="newyear"] .flow-hero, :root[data-theme="newyear"] .xmas-flow-banner { border-color: rgba(234, 179, 8, 0.28); }
+        :root[data-theme="newyear"] .flow-tier:hover { border-color: var(--champagne-ink); }
+        :root[data-theme="newyear"] .flow-tier.selected { border-color: var(--champagne-ink); background: rgba(234, 179, 8, 0.14); box-shadow: inset 0 0 0 1px rgba(234, 179, 8, 0.45); }
+        :root[data-theme="newyear"] .flow-mode-btn.selected { border-color: var(--champagne-ink); background: rgba(234, 179, 8, 0.14); }
+        :root[data-theme="newyear"] .contact-cta:hover { background: var(--evergreen-hover); }
+        :root[data-theme="newyear"] .intro-icon { color: var(--champagne-ink); }
 
-        /* Christmas flow banner and price callouts */
+        /* New Year flow banner and price callouts */
         .xmas-tag { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; color: #FFFFFF; font-size: 0.64em; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; background: #B91C1C; border: 1px solid #B91C1C; }
-        .xmas-flow-banner { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; padding: 18px 20px; border-radius: 16px; border: 1px solid rgba(234,179,8,0.35); background: #14532D; box-shadow: 0 18px 45px -30px rgba(0,0,0,0.85); }
+        .xmas-flow-banner { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; padding: 18px 20px; border-radius: 16px; border: 1px solid rgba(234,179,8,0.55); background: linear-gradient(135deg, #0B1F3A, #12305B); box-shadow: 0 18px 45px -30px rgba(0,0,0,0.85); }
         .xmas-flow-banner h3 { margin: 8px 0 4px; color: #F8FAFC; font-size: 1.1em; letter-spacing: -0.01em; }
         .xmas-flow-banner p { margin: 0; color: rgba(248,250,252,0.86); font-size: 0.82em; line-height: 1.55; max-width: 520px; }
         .xmas-flow-prices { display: flex; gap: 10px; flex-wrap: wrap; }
-        .xmas-flow-price { min-width: 156px; padding: 10px 12px; border-radius: 10px; background: rgba(15,23,42,0.38); border: 1px solid rgba(234,179,8,0.25); }
+        .xmas-flow-price { min-width: 156px; padding: 10px 12px; border-radius: 10px; background: rgba(7,20,38,0.46); border: 1px solid rgba(234,179,8,0.25); }
         .xmas-flow-price > span { display: block; color: rgba(248,250,252,0.76); font-size: 0.7em; text-transform: uppercase; letter-spacing: 0.05em; }
         .xmas-flow-price b { display: block; margin-top: 3px; color: #EAB308; font-size: 1.15em; }
         .xmas-flow-price del { color: #94A3B8; text-decoration-thickness: 1.5px; margin-right: 5px; font-size: 0.62em; font-weight: 500; }
@@ -3711,18 +3714,18 @@ HTML_TEMPLATE = r"""
         .xmas-note { color: var(--subtext); font-size: 0.72em; margin-top: 8px; line-height: 1.5; }
         @media (max-width: 760px) { .xmas-flow-banner { align-items: flex-start; } .xmas-flow-prices { width: 100%; } .xmas-flow-price { flex: 1; } }
 
-        :root[data-theme="christmas"] #launchScreen {
+        :root[data-theme="newyear"] #launchScreen {
             background:
-                radial-gradient(circle at 50% 38%, rgba(20, 83, 45, 0.24), transparent 42%),
-                radial-gradient(circle at 70% 80%, rgba(234, 179, 8, 0.07), transparent 38%),
-                #0F172A;
+                radial-gradient(circle at 50% 38%, rgba(30, 64, 175, 0.28), transparent 42%),
+                radial-gradient(circle at 70% 80%, rgba(234, 179, 8, 0.10), transparent 38%),
+                #071426;
         }
-        :root[data-theme="christmas"] .launch-mark {
-            background: linear-gradient(145deg, #14532D, #166534);
-            border-color: rgba(234, 179, 8, 0.28);
-            box-shadow: 0 18px 46px -12px rgba(20, 83, 45, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+        :root[data-theme="newyear"] .launch-mark {
+            background: linear-gradient(145deg, #1D3557, #0F2740);
+            border-color: rgba(234, 179, 8, 0.38);
+            box-shadow: 0 18px 46px -12px rgba(30, 64, 175, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.18);
         }
-        :root[data-theme="christmas"] .launch-bar span { background: linear-gradient(90deg, #14532D, #EAB308); }
+        :root[data-theme="newyear"] .launch-bar span { background: linear-gradient(90deg, #1D4ED8, #EAB308); }
 
         /* --- Native-app style launch screen --- */
         #launchScreen {
@@ -4455,9 +4458,9 @@ HTML_TEMPLATE = r"""
             <div id="flowSection" class="section-view hidden">
                 <div class="xmas-flow-banner" id="flowChristmasBanner">
                     <div>
-                        <span class="xmas-tag">🎄 {{ christmas.label }}</span>
-                        <h3>Make your workspace merry &amp; productive.</h3>
-                        <p>Celebrate Christmas with Tasko Flow — daily routines, granular permissions and team channels with DMs and file sharing at our special festive pricing.</p>
+                        <span class="xmas-tag">✨ {{ christmas.label }}</span>
+                        <h3>Make your workspace ready for the New Year.</h3>
+                        <p>Step into 2027 with Tasko Flow — daily routines, granular permissions and team channels with DMs and file sharing at our special New Year pricing.</p>
                     </div>
                     <div class="xmas-flow-prices">
                         <div class="xmas-flow-price">
@@ -4470,7 +4473,7 @@ HTML_TEMPLATE = r"""
                         </div>
                     </div>
                 </div>
-                <div class="xmas-note" style="margin:-8px 0 16px;">Struck-through prices are seasonal reference prices, not past charges. Flow is a 30-day plan; checkout uses the festive price shown.</div>
+                <div class="xmas-note" style="margin:-8px 0 16px;">Struck-through prices are seasonal reference prices, not past charges. Flow is a 30-day plan; checkout uses the New Year price shown.</div>
                 <div class="card flow-hero">
                     <div class="flow-hero-top">
                         <div>
@@ -4509,7 +4512,7 @@ HTML_TEMPLATE = r"""
                     <p style="font-size:0.9em; color:var(--subtext); margin-bottom:0;">
                         Choose the plan that fits your team. Prices are monthly, in Indian rupees.
                     </p>
-                    <p class="xmas-note">🎄 Christmas Special: struck-through prices are seasonal reference prices, not past charges. Flow is a 30-day plan; checkout uses the festive price.</p>
+                    <p class="xmas-note">✨ New Year 2027: struck-through prices are seasonal reference prices, not past charges. Flow is a 30-day plan; checkout uses the New Year price.</p>
                     <label style="font-size:0.85em; color:var(--subtext); margin-top:18px; display:block;">Choose a Flow plan</label>
                     <div id="flowHeadcountGrid" class="flow-headcount-grid"></div>
                     <div id="flowSeatWrap" style="margin-top:14px;">
@@ -6953,7 +6956,7 @@ HTML_TEMPLATE = r"""
             if (!offer.active) {
                 return `<small>₹${actualText}${suffix}</small>`;
             }
-            return `<span class="xmas-tier-tag">🎄 ${escapeHtml(offer.label || "CHRISTMAS SPECIAL")}</span>` +
+            return `<span class="xmas-tier-tag">✨ ${escapeHtml(offer.label || "NEW YEAR 2027")}</span>` +
                 `<span class="xmas-tier-price"><del>₹${referenceText}</del> <b>₹${actualText}</b> <small>${suffix}</small></span>`;
         }
 
@@ -7182,7 +7185,7 @@ HTML_TEMPLATE = r"""
             if (summary) {
                 summary.innerHTML = `
                     <div>
-                        <div style="font-size:0.75em; text-transform:uppercase; letter-spacing:0.06em; color:var(--subtext);">Monthly total${activeOffer.active ? " · Christmas Special" : ""}</div>
+                        <div style="font-size:0.75em; text-transform:uppercase; letter-spacing:0.06em; color:var(--subtext);">Monthly total${activeOffer.active ? " · New Year 2027" : ""}</div>
                         <div class="flow-amount">${showReference ? `<del>₹${Number(referenceAmount).toLocaleString("en-IN")}</del>` : ""}₹${Number(amount).toLocaleString("en-IN")}<span style="font-size:0.45em; color:var(--subtext); font-weight:500;"> / month</span></div>
                     </div>
                     <div style="font-size:0.85em; color:var(--subtext); max-width:340px;">
