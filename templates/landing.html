@@ -824,6 +824,77 @@
         :root:not([data-theme="newyear"]) .price-band del,
         :root:not([data-theme="newyear"]) .hero-price del { display: none; }
 
+        /* Interactive product preview — autoplay tabs with illustrative data */
+        #product-preview { padding-top: 24px; }
+        .preview-intro { color: var(--subtext); max-width: 740px; margin: -8px 0 22px; }
+        .preview-frame { border: 1px solid var(--card-border); border-radius: 20px; background: var(--card-bg); overflow: hidden; box-shadow: 0 30px 80px -42px rgba(0, 0, 0, 0.85); }
+        .preview-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 13px 16px; border-bottom: 1px solid var(--card-border); }
+        .preview-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+        .preview-tab { position: relative; width: auto; border: 1px solid transparent; background: transparent; color: var(--subtext); font: inherit; font-size: 0.78rem; font-weight: 600; padding: 8px 12px; border-radius: 999px; cursor: pointer; transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease; }
+        .preview-tab:hover { color: var(--text-color); background: rgba(248, 250, 252, 0.055); }
+        .preview-tab.is-active { color: var(--text-color); background: rgba(234, 179, 8, 0.12); border-color: rgba(234, 179, 8, 0.4); }
+        .preview-tab:focus-visible, .preview-toggle:focus-visible { outline: 2px solid var(--champagne, #EAB308); outline-offset: 2px; }
+        .preview-toggle { width: auto; border: 1px solid var(--card-border); background: transparent; color: var(--subtext); font: inherit; font-size: 0.72rem; font-weight: 600; border-radius: 999px; padding: 7px 11px; cursor: pointer; transition: color 0.2s ease, border-color 0.2s ease, background-color 0.2s ease; }
+        .preview-toggle:hover { color: var(--text-color); border-color: var(--champagne, #EAB308); }
+        .preview-stage { padding: 22px; min-height: 360px; }
+        .preview-panel { display: none; }
+        .preview-panel.is-active { display: block; animation: previewPanelIn 0.4s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+        @keyframes previewPanelIn { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: translateY(0); } }
+        .pv-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
+        .pv-kicker { display: block; color: var(--champagne, #EAB308); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+        .pv-head h3 { margin: 4px 0 0; font-size: clamp(1.05rem, 2vw, 1.3rem); letter-spacing: -0.02em; }
+        .pv-live { display: inline-flex; align-items: center; gap: 6px; color: var(--subtext); font-size: 0.7rem; }
+        .pv-live i { width: 7px; height: 7px; border-radius: 50%; background: #34D399; box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.45); animation: pvPulse 2.2s ease-out infinite; }
+        @keyframes pvPulse { 0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.45); } 70% { box-shadow: 0 0 0 7px rgba(52, 211, 153, 0); } 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); } }
+        .pv-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin-bottom: 14px; }
+        .pv-kpi { border: 1px solid var(--card-border); border-radius: 11px; padding: 11px 12px; background: rgba(248, 250, 252, 0.025); }
+        .pv-kpi span { display: block; color: var(--subtext); font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.07em; }
+        .pv-kpi b { display: block; margin-top: 3px; font-size: 1.15rem; color: var(--text-color); }
+        .pv-kpi small { color: var(--subtext); font-size: 0.66rem; }
+        .pv-grid { display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 12px; }
+        .pv-card { border: 1px solid var(--card-border); border-radius: 13px; padding: 14px; background: rgba(248, 250, 252, 0.025); min-width: 0; }
+        .pv-card-title { display: flex; justify-content: space-between; gap: 10px; align-items: center; margin-bottom: 9px; font-size: 0.78rem; font-weight: 650; color: var(--text-color); }
+        .pv-card-title span { color: var(--subtext); font-size: 0.66rem; font-weight: 500; }
+        .pv-row { display: flex; align-items: center; gap: 9px; padding: 9px 0; border-bottom: 1px solid var(--card-border); }
+        .pv-row:last-child { border-bottom: 0; padding-bottom: 0; }
+        .pv-row-main { min-width: 0; flex: 1; }
+        .pv-row-main b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.77rem; font-weight: 600; }
+        .pv-row-main small { display: block; color: var(--subtext); font-size: 0.67rem; margin-top: 2px; }
+        .pv-pill { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; font-size: 0.6rem; font-weight: 700; letter-spacing: 0.04em; white-space: nowrap; }
+        .pv-pill.done { color: #86EFAC; background: rgba(22, 163, 74, 0.14); border: 1px solid rgba(74, 222, 128, 0.25); }
+        .pv-pill.pending { color: #FDE047; background: rgba(234, 179, 8, 0.11); border: 1px solid rgba(234, 179, 8, 0.3); }
+        .pv-pill.locked { color: var(--subtext); background: rgba(148, 163, 184, 0.08); border: 1px solid var(--card-border); }
+        .pv-pill.fail { color: #FCA5A5; background: rgba(220, 38, 38, 0.14); border: 1px solid rgba(248, 113, 113, 0.25); }
+        .pv-progress { height: 6px; border-radius: 999px; background: rgba(148, 163, 184, 0.14); overflow: hidden; margin: 10px 0; }
+        .pv-progress span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), #EAB308); transform-origin: left center; transform: scaleX(0.42); }
+        .pv-step { display: flex; align-items: center; gap: 9px; padding: 7px 0; font-size: 0.77rem; color: var(--subtext); }
+        .pv-step b { flex: 0 0 20px; width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 0.62rem; background: rgba(148, 163, 184, 0.10); border: 1px solid var(--card-border); color: var(--subtext); }
+        .pv-step.done { color: var(--text-color); }
+        .pv-step.done b { color: #86EFAC; border-color: rgba(74, 222, 128, 0.3); background: rgba(22, 163, 74, 0.14); }
+        .pv-step.active { color: var(--text-color); }
+        .pv-step.active b { color: var(--champagne, #EAB308); border-color: rgba(234, 179, 8, 0.4); background: rgba(234, 179, 8, 0.12); }
+        .pv-step.active span { color: var(--text-color); font-weight: 600; }
+        .pv-verdict { border: 1px solid rgba(74, 222, 128, 0.3); border-radius: 13px; padding: 14px; background: rgba(22, 163, 74, 0.08); }
+        .pv-verdict .pv-check { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; background: rgba(22, 163, 74, 0.24); color: #86EFAC; font-weight: 700; }
+        .pv-verdict strong { display: block; margin: 9px 0 4px; color: var(--text-color); }
+        .pv-verdict p { margin: 0; color: var(--subtext); font-size: 0.78rem; line-height: 1.55; }
+        .pv-proof { border: 1px solid var(--card-border); border-radius: 13px; padding: 14px; background: linear-gradient(135deg, rgba(20, 83, 45, 0.28), rgba(234, 179, 8, 0.08)); min-height: 170px; display: flex; flex-direction: column; justify-content: space-between; }
+        .pv-proof span { color: var(--subtext); font-size: 0.66rem; letter-spacing: 0.06em; text-transform: uppercase; }
+        .pv-proof b { color: var(--text-color); font-size: 0.9rem; }
+        .pv-photo-line { height: 58px; border-radius: 9px; border: 1px dashed rgba(148, 163, 184, 0.32); background: repeating-linear-gradient(180deg, rgba(248, 250, 252, 0.05) 0 10px, transparent 10px 20px); display: flex; align-items: center; justify-content: center; color: #86EFAC; font-size: 1.3rem; }
+        .pv-audit { display: grid; gap: 0; }
+        .pv-audit-row { display: grid; grid-template-columns: 82px 1fr auto; gap: 12px; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--card-border); font-size: 0.77rem; }
+        .pv-audit-row:last-child { border-bottom: 0; }
+        .pv-audit-row time { color: var(--subtext); font-size: 0.68rem; }
+        .pv-audit-row span { color: var(--subtext); font-size: 0.68rem; }
+        .preview-progress { height: 3px; background: var(--card-border); }
+        .preview-progress span { display: block; height: 100%; width: 100%; transform-origin: left center; transform: scaleX(0); background: linear-gradient(90deg, var(--accent), #EAB308); animation: previewProgress 6.5s linear forwards; }
+        @keyframes previewProgress { to { transform: scaleX(1); } }
+        .preview-frame.is-paused .preview-progress span { animation-play-state: paused; }
+        .preview-frame.is-paused .pv-live i { animation-play-state: paused; }
+        @media (max-width: 760px) { .preview-stage { padding: 16px; min-height: 0; } .pv-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pv-grid { grid-template-columns: 1fr; } .pv-audit-row { grid-template-columns: 68px 1fr; } .pv-audit-row span { display: none; } }
+        @media (prefers-reduced-motion: reduce) { .preview-panel.is-active, .preview-progress span, .pv-live i { animation: none !important; } .preview-progress span { transform: scaleX(1); } }
+
         /* Global activity */
         .activity-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; max-width: 760px; margin: 0 0 18px; }
         .activity-card { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 16px; padding: 22px; }
@@ -937,6 +1008,95 @@
                     <h3>Security by design</h3>
                     <p>Executive permission controls, secure session handling, per-workspace data isolation, and employee role/stance management built into the core.</p>
                 </div>
+            </div>
+        </section>
+
+        <section id="product-preview">
+            <div class="eyebrow reveal">Interactive product preview</div>
+            <h2 class="section-title reveal">A workspace that visibly moves work forward.</h2>
+            <p class="reveal preview-intro">Explore the surfaces where work happens. This is an illustrative preview using sample data; use the tabs or let the tour move — it pauses when you hover or press pause.</p>
+            <div class="preview-frame reveal" id="previewFrame" aria-label="Tasko illustrative product preview">
+                <div class="preview-top">
+                    <div class="preview-tabs" role="tablist" aria-label="Product preview views">
+                        <button type="button" class="preview-tab is-active" id="previewTabDashboard" role="tab" aria-selected="true" aria-controls="previewDashboard" data-preview="0">Command Centre</button>
+                        <button type="button" class="preview-tab" id="previewTabRoutine" role="tab" aria-selected="false" aria-controls="previewRoutine" data-preview="1" tabindex="-1">Sequential Routine</button>
+                        <button type="button" class="preview-tab" id="previewTabProof" role="tab" aria-selected="false" aria-controls="previewProof" data-preview="2" tabindex="-1">Evidence Verification</button>
+                        <button type="button" class="preview-tab" id="previewTabAudit" role="tab" aria-selected="false" aria-controls="previewAudit" data-preview="3" tabindex="-1">Audit Trail</button>
+                    </div>
+                    <button type="button" class="preview-toggle" id="previewToggle" aria-pressed="false">Pause tour</button>
+                </div>
+                <div class="preview-stage">
+                    <div class="preview-panel is-active" id="previewDashboard" role="tabpanel" aria-labelledby="previewTabDashboard" data-panel="0">
+                        <div class="pv-head"><div><span class="pv-kicker">Command Centre · sample workspace</span><h3>Today's execution pulse</h3></div><span class="pv-live"><i></i>Illustrative live view</span></div>
+                        <div class="pv-kpis">
+                            <div class="pv-kpi"><span>Assigned</span><b>12</b><small>7 active today</small></div>
+                            <div class="pv-kpi"><span>Completed</span><b>4</b><small>1 needs review</small></div>
+                            <div class="pv-kpi"><span>Overdue</span><b>1</b><small>needs attention</small></div>
+                            <div class="pv-kpi"><span>Flow</span><b>Active</b><small>30-day plan</small></div>
+                        </div>
+                        <div class="pv-grid">
+                            <div class="pv-card">
+                                <div class="pv-card-title">Assigned Operations <span>sample data</span></div>
+                                <div class="pv-row"><div class="pv-row-main"><b>Open the front desk</b><small>Deadline 09:15 · High priority</small></div><span class="pv-pill pending">Pending</span></div>
+                                <div class="pv-row"><div class="pv-row-main"><b>Audit stockroom labels</b><small>Deadline 16:00 · High priority</small></div><span class="pv-pill pending">Pending</span></div>
+                                <div class="pv-row"><div class="pv-row-main"><b>Restock display shelf</b><small>Verified by evidence check</small></div><span class="pv-pill done">Completed</span></div>
+                            </div>
+                            <div class="pv-card">
+                                <div class="pv-card-title">Office Opening Routine <span>Step 2 of 4</span></div>
+                                <div class="pv-progress" aria-hidden="true"><span></span></div>
+                                <div class="pv-step done"><b>✓</b><span>Arrive at office</span></div>
+                                <div class="pv-step active"><b>2</b><span>Unlock main entrance</span></div>
+                                <div class="pv-step"><b>3</b><span>Switch on office lights</span></div>
+                                <div class="pv-step"><b>4</b><span>Submit opening report</span></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="preview-panel" id="previewRoutine" role="tabpanel" aria-labelledby="previewTabRoutine" data-panel="1" hidden>
+                        <div class="pv-head"><div><span class="pv-kicker">Sequential Daily Routine · sample data</span><h3>Office Opening Workflow</h3></div><span class="pv-pill pending">2 of 5 complete</span></div>
+                        <div class="pv-progress" aria-hidden="true"><span style="transform:scaleX(.4);"></span></div>
+                        <div class="pv-grid">
+                            <div class="pv-card">
+                                <div class="pv-card-title">Today's sequence <span>Assigned to Aarav</span></div>
+                                <div class="pv-step done"><b>✓</b><span>Arrive at office</span></div>
+                                <div class="pv-step done"><b>✓</b><span>Unlock main entrance</span></div>
+                                <div class="pv-step active"><b>3</b><span>Switch on office lights — active</span></div>
+                                <div class="pv-step"><b>4</b><span>Open reception</span></div>
+                                <div class="pv-step"><b>5</b><span>Submit opening report</span></div>
+                            </div>
+                            <div class="pv-card">
+                                <div class="pv-card-title">Verification policy <span>manual review ready</span></div>
+                                <p style="color:var(--subtext);font-size:.8rem;line-height:1.6;margin:0 0 10px;">The next operation stays locked until the active step is submitted and accepted.</p>
+                                <div class="pv-row"><div class="pv-row-main"><b>Current operation</b><small>Switch on office lights</small></div><span class="pv-pill pending">Awaiting proof</span></div>
+                                <div class="pv-row"><div class="pv-row-main"><b>Next operation</b><small>Open reception</small></div><span class="pv-pill locked">Locked</span></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="preview-panel" id="previewProof" role="tabpanel" aria-labelledby="previewTabProof" data-panel="2" hidden>
+                        <div class="pv-head"><div><span class="pv-kicker">Intelligent Evidence Verification · illustrative result</span><h3>A clear verdict, with the reason behind it.</h3></div><span class="pv-pill done">PASSED · 96%</span></div>
+                        <div class="pv-grid">
+                            <div class="pv-proof">
+                                <span>Submitted photo · shelf-restock.jpg</span>
+                                <div class="pv-photo-line">✓</div>
+                                <b>Restock the front shelf and face all labels forward.</b>
+                            </div>
+                            <div class="pv-verdict">
+                                <span class="pv-check">✓</span>
+                                <strong>The shelf is stocked and labels face forward.</strong>
+                                <p>The photo visibly matches the task brief. This sample verdict shows the pass/fail result, confidence, observations and a route to human review when the evidence is unclear.</p>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="preview-panel" id="previewAudit" role="tabpanel" aria-labelledby="previewTabAudit" data-panel="3" hidden>
+                        <div class="pv-head"><div><span class="pv-kicker">Audit Trail · sample activity</span><h3>Every operation leaves a record.</h3></div><span class="pv-pill locked">Read-only trail</span></div>
+                        <div class="pv-card pv-audit">
+                            <div class="pv-audit-row"><time>09:02</time><div class="pv-row-main"><b>Workflow step completed: Unlock main entrance</b><small>Aarav Mehta · Office Opening Workflow</small></div><span>Verified</span></div>
+                            <div class="pv-audit-row"><time>09:01</time><div class="pv-row-main"><b>Evidence accepted: Unlock main entrance</b><small>Confidence 96% · manual review not required</small></div><span>AI check</span></div>
+                            <div class="pv-audit-row"><time>09:00</time><div class="pv-row-main"><b>Sequential routine started</b><small>Step 1 activated by the backend scheduler</small></div><span>Automation</span></div>
+                            <div class="pv-audit-row"><time>08:58</time><div class="pv-row-main"><b>Manager assigned Office Opening Workflow</b><small>Bhavik Jindal · sample data</small></div><span>Assignment</span></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="preview-progress" aria-hidden="true"><span id="previewProgress"></span></div>
             </div>
         </section>
 
@@ -1428,6 +1588,87 @@
                     }
                 })
                 .catch(() => { setSimulatedLabel(); });
+        })();
+        (function () {
+            const frame = document.getElementById("previewFrame");
+            if (!frame) return;
+            const tabs = Array.from(frame.querySelectorAll(".preview-tab"));
+            const panels = Array.from(frame.querySelectorAll(".preview-panel"));
+            const toggle = document.getElementById("previewToggle");
+            const progress = document.getElementById("previewProgress");
+            const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            let index = 0;
+            let timer = null;
+            let manuallyPaused = reduce;
+            let hoverPaused = false;
+            let visible = false;
+            const isPaused = () => manuallyPaused || hoverPaused;
+            const restartProgress = () => {
+                if (!progress) return;
+                progress.style.animation = "none";
+                void progress.offsetWidth;
+                progress.style.animation = "";
+            };
+            const schedule = () => {
+                clearTimeout(timer);
+                if (reduce || isPaused() || !visible) return;
+                timer = setTimeout(() => render((index + 1) % tabs.length, false), 6500);
+            };
+            const syncPause = () => {
+                frame.classList.toggle("is-paused", isPaused());
+                if (isPaused() || !visible || reduce) clearTimeout(timer);
+                else { restartProgress(); schedule(); }
+            };
+            function render(next, moveFocus) {
+                index = (next + tabs.length) % tabs.length;
+                tabs.forEach((tab, i) => {
+                    const active = i === index;
+                    tab.classList.toggle("is-active", active);
+                    tab.setAttribute("aria-selected", String(active));
+                    tab.tabIndex = active ? 0 : -1;
+                });
+                panels.forEach((panel, i) => {
+                    const active = i === index;
+                    panel.classList.toggle("is-active", active);
+                    panel.hidden = !active;
+                });
+                restartProgress();
+                if (moveFocus) tabs[index].focus();
+                syncPause();
+            }
+            tabs.forEach((tab, i) => tab.addEventListener("click", () => render(i, true)));
+            const tablist = frame.querySelector('[role="tablist"]');
+            if (tablist) tablist.addEventListener("keydown", (event) => {
+                if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+                event.preventDefault();
+                let next = index;
+                if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+                if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+                if (event.key === "Home") next = 0;
+                if (event.key === "End") next = tabs.length - 1;
+                render(next, true);
+            });
+            if (toggle) {
+                toggle.hidden = reduce;
+                toggle.textContent = manuallyPaused ? "Resume tour" : "Pause tour";
+                toggle.setAttribute("aria-pressed", String(manuallyPaused));
+                toggle.addEventListener("click", () => {
+                    manuallyPaused = !manuallyPaused;
+                    toggle.textContent = manuallyPaused ? "Resume tour" : "Pause tour";
+                    toggle.setAttribute("aria-pressed", String(manuallyPaused));
+                    syncPause();
+                });
+            }
+            frame.addEventListener("mouseenter", () => { hoverPaused = true; syncPause(); });
+            frame.addEventListener("mouseleave", () => { hoverPaused = false; syncPause(); });
+            if ("IntersectionObserver" in window) {
+                const observer = new IntersectionObserver((entries) => {
+                    visible = entries[0].isIntersecting;
+                    syncPause();
+                }, { threshold: 0.25 });
+                observer.observe(frame);
+            } else { visible = true; syncPause(); }
+            frame.classList.toggle("is-paused", isPaused());
         })();
     </script>
 </body>

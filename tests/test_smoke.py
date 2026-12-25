@@ -199,14 +199,17 @@ def test_landing_and_app_pages(client):
                    "Task comments and People Ops", "Upload a photo. Get a clear verdict.",
                    "What the AI checks", "What stays human", "Flow · up to 50 people",
                    "₹149", "₹7,999", "the seats you buy are your Flow people limit",
-                   "New Year 2027", "Make Your Workspace Ready for the New Year",
-                   "Meet the Founders", "Bhavik Jindal", "Tarun Jindal",
+                   "New Year 2027", "Make Your Workspace Ready for the New Year",                   "Meet the Founders", "Bhavik Jindal", "Tarun Jindal",
                    "₹199", "₹8,599", "reference prices"):
         assert marker in landing, marker
     assert '<html lang="en" data-theme="newyear">' in landing
     assert ':root[data-theme="newyear"]' in landing
     assert ':root:not([data-theme="newyear"]) .xmas-banner' in landing
     assert 'background: linear-gradient(135deg, #0B1F3A, #12305B);' in landing
+    assert 'id="product-preview"' in landing
+    assert 'id="previewFrame"' in landing
+    assert landing.count('data-preview=') == 4
+    assert landing.count('data-panel=') == 4
     app_page = client.get("/app").get_data(as_text=True)
     assert 'name="viewport"' in app_page
     assert "*, *::before, *::after { box-sizing: border-box; }" in app_page
