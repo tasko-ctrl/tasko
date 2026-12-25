@@ -2689,11 +2689,11 @@ def server_error(err):
 
 HTML_TEMPLATE = r"""
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="christmas">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#07090e">
+    <meta name="theme-color" content="#0F172A">
     <meta name="application-name" content="Tasko">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -3622,73 +3622,107 @@ HTML_TEMPLATE = r"""
         .dash-recent-item:last-child { border-bottom: 0; }
         .dash-recent-item span { color: var(--subtext); white-space: nowrap; }
 
-        /* --- Christmas promotion --- */
-        .xmas-tag { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; color: #ffe2b0; font-size: 0.64em; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; background: rgba(185,28,28,0.3); border: 1px solid rgba(230,189,115,0.35); }
-        .xmas-flow-banner { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; padding: 18px 20px; border-radius: 16px; border: 1px solid rgba(230,189,115,0.35); background: linear-gradient(135deg, rgba(185,28,28,0.2), rgba(6,44,29,0.78) 58%, rgba(230,189,115,0.08)); box-shadow: 0 18px 45px -28px rgba(0,0,0,0.9); }
-        .xmas-flow-banner h3 { margin: 8px 0 4px; color: #fff7e8; font-size: 1.1em; letter-spacing: -0.01em; }
-        .xmas-flow-banner p { margin: 0; color: #cdd8ce; font-size: 0.82em; line-height: 1.55; max-width: 520px; }
+        /* --- Full-app Christmas theme — same palette as the landing page --- */
+        :root[data-theme="christmas"] {
+            --evergreen: #14532D;
+            --evergreen-hover: #166534;
+            --champagne: #EAB308;
+            --cranberry: #B91C1C;
+            --snow: #F8FAFC;
+            --deep-slate: #0F172A;
+        }
+        :root[data-theme="christmas"] body:not(.light-theme) {
+            --bg-color: #0F172A;
+            --sidebar-bg: #0B1324;
+            --card-bg: #111C2E;
+            --card-hover: #152238;
+            --text-color: #F8FAFC;
+            --border-color: #24344D;
+            --input-bg: #0B1424;
+            --subtext: #A8B5C8;
+            --accent: #14532D;
+            --accent-hover: #166534;
+            --champagne-ink: #EAB308;
+            --gold-border: #FDE047;
+            background-image:
+                radial-gradient(1100px 620px at 10% -14%, rgba(20, 83, 45, 0.18), transparent 62%),
+                radial-gradient(900px 520px at 108% 8%, rgba(234, 179, 8, 0.055), transparent 58%);
+        }
+        :root[data-theme="christmas"] body.light-theme {
+            --bg-color: #F8FAFC;
+            --sidebar-bg: #F1F5F9;
+            --card-bg: #FFFFFF;
+            --card-hover: #FCFDFE;
+            --text-color: #0F172A;
+            --border-color: #E2E8F0;
+            --input-bg: #F8FAFC;
+            --subtext: #475569;
+            --accent: #14532D;
+            --accent-hover: #166534;
+            --champagne-ink: #854D0E;
+            --gold-border: #A16207;
+            background-image:
+                radial-gradient(1100px 620px at 10% -14%, rgba(20, 83, 45, 0.06), transparent 62%),
+                radial-gradient(900px 520px at 108% 8%, rgba(234, 179, 8, 0.05), transparent 58%);
+        }
+        :root[data-theme="christmas"] .main-content::before { background: radial-gradient(circle at center, rgba(20, 83, 45, 0.10), transparent 68%); }
+        :root[data-theme="christmas"] .main-content::after { background: radial-gradient(circle at center, rgba(234, 179, 8, 0.055), transparent 68%); }
+        :root[data-theme="christmas"] .eyebrow { color: var(--champagne-ink); }
+        :root[data-theme="christmas"] .flow-eyebrow { color: var(--champagne-ink); }
+        :root[data-theme="christmas"] body:not(.light-theme) a,
+        :root[data-theme="christmas"] body:not(.light-theme) .chat-files a,
+        :root[data-theme="christmas"] body:not(.light-theme) .notif-link-btn { color: var(--champagne-ink); }
+        :root[data-theme="christmas"] .cmd-item:hover,
+        :root[data-theme="christmas"] .cmd-item.selected { background: rgba(234, 179, 8, 0.10); color: var(--champagne-ink); }
+        :root[data-theme="christmas"] .nav-item::after { background: var(--champagne); }
+        :root[data-theme="christmas"] .nav-item.active { background: rgba(234, 179, 8, 0.08); box-shadow: inset 0 0 0 1px rgba(234, 179, 8, 0.18); }
+        :root[data-theme="christmas"] .avatar { background: linear-gradient(135deg, var(--evergreen), var(--evergreen-hover)); }
+        :root[data-theme="christmas"] body:not(.light-theme) .card:hover { border-color: rgba(234, 179, 8, 0.28); box-shadow: 0 16px 45px -18px rgba(0, 0, 0, 0.55); }
+        :root[data-theme="christmas"] body:not(.light-theme) button:hover { box-shadow: 0 8px 25px rgba(0, 0, 0, 0.32); }
+        :root[data-theme="christmas"] input:focus, :root[data-theme="christmas"] select:focus, :root[data-theme="christmas"] textarea:focus {
+            border-color: var(--champagne-ink);
+            box-shadow: 0 0 0 4px rgba(234, 179, 8, 0.16), 0 4px 12px rgba(0, 0, 0, 0.22);
+        }
+        :root[data-theme="christmas"] .flow-hero { background: linear-gradient(135deg, rgba(20, 83, 45, 0.30), var(--card-bg) 58%); }
+        :root[data-theme="christmas"] .flow-hero, :root[data-theme="christmas"] .xmas-flow-banner { border-color: rgba(234, 179, 8, 0.28); }
+        :root[data-theme="christmas"] .flow-tier:hover { border-color: var(--champagne-ink); }
+        :root[data-theme="christmas"] .flow-tier.selected { border-color: var(--champagne-ink); background: rgba(20, 83, 45, 0.30); box-shadow: inset 0 0 0 1px rgba(234, 179, 8, 0.45); }
+        :root[data-theme="christmas"] .flow-mode-btn.selected { border-color: var(--champagne-ink); background: rgba(20, 83, 45, 0.30); }
+        :root[data-theme="christmas"] .contact-cta:hover { background: var(--evergreen-hover); }
+        :root[data-theme="christmas"] .intro-icon { color: var(--champagne-ink); }
+
+        /* Christmas flow banner and price callouts */
+        .xmas-tag { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; color: #FFFFFF; font-size: 0.64em; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; background: #B91C1C; border: 1px solid #B91C1C; }
+        .xmas-flow-banner { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; padding: 18px 20px; border-radius: 16px; border: 1px solid rgba(234,179,8,0.35); background: #14532D; box-shadow: 0 18px 45px -30px rgba(0,0,0,0.85); }
+        .xmas-flow-banner h3 { margin: 8px 0 4px; color: #F8FAFC; font-size: 1.1em; letter-spacing: -0.01em; }
+        .xmas-flow-banner p { margin: 0; color: rgba(248,250,252,0.86); font-size: 0.82em; line-height: 1.55; max-width: 520px; }
         .xmas-flow-prices { display: flex; gap: 10px; flex-wrap: wrap; }
-        .xmas-flow-price { min-width: 156px; padding: 10px 12px; border-radius: 10px; background: rgba(4,17,12,0.55); border: 1px solid rgba(255,255,255,0.08); }
-        .xmas-flow-price > span { display: block; color: #a8b7ac; font-size: 0.7em; text-transform: uppercase; letter-spacing: 0.05em; }
-        .xmas-flow-price b { display: block; margin-top: 3px; color: #ffe2b0; font-size: 1.15em; }
-        .xmas-flow-price del { color: #b58b8b; text-decoration-thickness: 1.5px; margin-right: 5px; font-size: 0.62em; font-weight: 500; }
-        .xmas-flow-price small { color: #a8b7ac; font-size: 0.62em; font-weight: 500; }
-        .flow-amount del { font-size: 0.5em; color: #b58b8b; text-decoration-thickness: 1.5px; margin-right: 6px; vertical-align: middle; }
-        .xmas-tier-tag { display: inline-block; margin-bottom: 4px; padding: 2px 6px; border-radius: 999px; color: #ffe2b0; background: rgba(185,28,28,0.3); border: 1px solid rgba(230,189,115,0.3); font-size: 0.58em; font-weight: 700; letter-spacing: 0.05em; }
+        .xmas-flow-price { min-width: 156px; padding: 10px 12px; border-radius: 10px; background: rgba(15,23,42,0.38); border: 1px solid rgba(234,179,8,0.25); }
+        .xmas-flow-price > span { display: block; color: rgba(248,250,252,0.76); font-size: 0.7em; text-transform: uppercase; letter-spacing: 0.05em; }
+        .xmas-flow-price b { display: block; margin-top: 3px; color: #EAB308; font-size: 1.15em; }
+        .xmas-flow-price del { color: #94A3B8; text-decoration-thickness: 1.5px; margin-right: 5px; font-size: 0.62em; font-weight: 500; }
+        .xmas-flow-price small { color: rgba(248,250,252,0.76); font-size: 0.62em; font-weight: 500; }
+        .flow-amount del { font-size: 0.5em; color: #94A3B8; text-decoration-thickness: 1.5px; margin-right: 6px; vertical-align: middle; }
+        .xmas-tier-tag { display: inline-block; margin-bottom: 4px; padding: 2px 6px; border-radius: 999px; color: #FFFFFF; background: #B91C1C; border: 1px solid #B91C1C; font-size: 0.58em; font-weight: 700; letter-spacing: 0.05em; }
         .xmas-tier-price { display: block; margin-top: 3px; }
-        .xmas-tier-price del { color: #b58b8b; text-decoration-thickness: 1.5px; font-size: 0.8em; margin-right: 3px; }
-        .xmas-tier-price b { color: #ffe2b0; font-size: 1.15em; }
+        .xmas-tier-price del { color: #94A3B8; text-decoration-thickness: 1.5px; font-size: 0.8em; margin-right: 3px; }
+        .xmas-tier-price b { color: var(--champagne-ink); font-size: 1.15em; }
         .xmas-tier-price small { color: var(--subtext); font-size: 0.72em; font-weight: 500; }
         .xmas-note { color: var(--subtext); font-size: 0.72em; margin-top: 8px; line-height: 1.5; }
         @media (max-width: 760px) { .xmas-flow-banner { align-items: flex-start; } .xmas-flow-prices { width: 100%; } .xmas-flow-price { flex: 1; } }
 
-        /* --- Full-app Christmas theme --- */
-        body.christmas-theme:not(.light-theme) {
-            --bg-color: #05140f;
-            --sidebar-bg: #071a12;
-            --card-bg: #0b1a14;
-            --card-hover: #10261c;
-            --text-color: #f7f2e8;
-            --border-color: #1d3a2d;
-            --input-bg: #08140f;
-            --subtext: #a8b7ac;
-            --accent: #b91c1c;
-            --accent-hover: #dc2626;
-            background-image:
-                radial-gradient(1100px 620px at 10% -14%, rgba(185, 28, 28, 0.16), transparent 62%),
-                radial-gradient(900px 520px at 108% 8%, rgba(230, 189, 115, 0.10), transparent 58%);
-        }
-        body.christmas-theme.light-theme {
-            --bg-color: #f7f2e8;
-            --sidebar-bg: #f0e8d8;
-            --card-bg: #fffdf8;
-            --card-hover: #fffaf0;
-            --text-color: #1b2a22;
-            --border-color: #e3d7c2;
-            --input-bg: #fbf7ee;
-            --subtext: #6b7b70;
-            --accent: #b91c1c;
-            --accent-hover: #991b1b;
-            background-image:
-                radial-gradient(1100px 620px at 10% -14%, rgba(185, 28, 28, 0.08), transparent 62%),
-                radial-gradient(900px 520px at 108% 8%, rgba(22, 101, 52, 0.08), transparent 58%);
-        }
-        body.christmas-theme .main-content::before { background: radial-gradient(circle at center, rgba(185, 28, 28, 0.10), transparent 68%); }
-        body.christmas-theme .main-content::after { background: radial-gradient(circle at center, rgba(230, 189, 115, 0.08), transparent 68%); }
-        body.christmas-theme .eyebrow { color: #e6bd73; }
-        body.christmas-theme .xmas-flow-banner, body.christmas-theme .flow-hero { border-color: rgba(230, 189, 115, 0.28); }
-        body.christmas-theme #launchScreen {
+        :root[data-theme="christmas"] #launchScreen {
             background:
-                radial-gradient(circle at 50% 38%, rgba(185, 28, 28, 0.20), transparent 42%),
-                radial-gradient(circle at 70% 80%, rgba(230, 189, 115, 0.08), transparent 38%),
-                #04110c;
+                radial-gradient(circle at 50% 38%, rgba(20, 83, 45, 0.24), transparent 42%),
+                radial-gradient(circle at 70% 80%, rgba(234, 179, 8, 0.07), transparent 38%),
+                #0F172A;
         }
-        body.christmas-theme .launch-mark {
-            background: linear-gradient(145deg, #c2413a, #7f1d1d);
-            border-color: rgba(230, 189, 115, 0.28);
-            box-shadow: 0 18px 46px -12px rgba(185, 28, 28, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+        :root[data-theme="christmas"] .launch-mark {
+            background: linear-gradient(145deg, #14532D, #166534);
+            border-color: rgba(234, 179, 8, 0.28);
+            box-shadow: 0 18px 46px -12px rgba(20, 83, 45, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.18);
         }
-        body.christmas-theme .launch-bar span { background: linear-gradient(90deg, #b91c1c, #e6bd73); }
+        :root[data-theme="christmas"] .launch-bar span { background: linear-gradient(90deg, #14532D, #EAB308); }
 
         /* --- Native-app style launch screen --- */
         #launchScreen {
@@ -3828,7 +3862,7 @@ HTML_TEMPLATE = r"""
         }
     </style>
 </head>
-<body class="christmas-theme">
+<body>
     <script>window.TASKO_CHRISTMAS_OFFER = {{ christmas|tojson }};</script>
     <div id="launchScreen" role="status" aria-label="Opening Tasko Workspace" aria-live="polite">
         <div class="launch-content">
