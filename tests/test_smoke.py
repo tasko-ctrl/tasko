@@ -221,6 +221,9 @@ def test_landing_and_app_pages(client):
     assert 'const tiltSelector = ".task-card, .flow-tier, .notif-item, .dash-stat";' in app_page
     assert 'Main-app performance: decorative paint loops stay off' in app_page
     assert '.pulsing-dot,\n        .flow-hero,' in app_page
+    assert 'runWithViewTransition' in app_page
+    assert 'view-transition-name: app-main' in app_page
+    assert 'statCountFrames' in app_page
     demo = client.get("/demo")
     assert demo.status_code == 200
     assert "Interactive demo" in demo.get_data(as_text=True)

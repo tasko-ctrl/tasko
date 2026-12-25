@@ -3804,6 +3804,28 @@ HTML_TEMPLATE = r"""
         .badge-pending::after,
         .badge-failed::after { display: none !important; }
         .card:hover { transform: none !important; }
+
+        /* Lightweight transition layer: GPU-friendly opacity/transform only. */
+        .main-content { view-transition-name: app-main; }
+        .dash-stat { transition: transform 0.22s var(--ease-out-expo), border-color 0.22s, background-color 0.22s; }
+        .dash-stat:hover { transform: translateY(-2px); border-color: rgba(230, 189, 115, 0.35); }
+        .section-view { will-change: opacity, transform; }
+        html.vt-active .section-view:not(.hidden) { animation: none !important; }
+        ::view-transition-group(app-main) {
+            animation-duration: 0.3s;
+            animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1);
+        }
+        ::view-transition-old(app-main) { animation: appViewOut 0.2s ease both; }
+        ::view-transition-new(app-main) { animation: appViewIn 0.3s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+        @keyframes appViewOut {
+            to { opacity: 0; transform: translateY(-5px) scale(0.998); }
+        }
+        @keyframes appViewIn {
+            from { opacity: 0; transform: translateY(8px) scale(0.996); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            ::view-transition-group(*) { animation: none !important; }
+        }
     </style>
 </head>
 <body class="christmas-theme">
@@ -6216,33 +6238,35 @@ HTML_TEMPLATE = r"""
         };
 
         window.setTaskView = function(view) {
-            currentTaskView = view;
-            const listBtn = document.getElementById("viewListBtn");
-            const kanbanBtn = document.getElementById("viewKanbanBtn");
-            const listContainer = document.getElementById("taskListViewContainer");
-            const kanbanContainer = document.getElementById("taskKanbanViewContainer");
+            runWithViewTransition(() => {
+                currentTaskView = view;
+                const listBtn = document.getElementById("viewListBtn");
+                const kanbanBtn = document.getElementById("viewKanbanBtn");
+                const listContainer = document.getElementById("taskListViewContainer");
+                const kanbanContainer = document.getElementById("taskKanbanViewContainer");
 
-            if (view === "kanban") {
-                kanbanBtn.style.background = "var(--accent)";
-                kanbanBtn.style.color = "#fff";
-                kanbanBtn.style.border = "none";
-                listBtn.style.background = "var(--input-bg)";
-                listBtn.style.color = "var(--text-color)";
-                listBtn.style.border = "1px solid var(--border-color)";
-                listContainer.classList.add("hidden");
-                kanbanContainer.classList.remove("hidden");
-            } else {
-                listBtn.style.background = "var(--accent)";
-                listBtn.style.color = "#fff";
-                listBtn.style.border = "none";
-                kanbanBtn.style.background = "var(--input-bg)";
-                kanbanBtn.style.color = "var(--text-color)";
-                kanbanBtn.style.border = "1px solid var(--border-color)";
-                kanbanContainer.classList.add("hidden");
-                listContainer.classList.remove("hidden");
-            }
-            updateURLParams();
-            renderTasks(cachedTasks);
+                if (view === "kanban") {
+                    kanbanBtn.style.background = "var(--accent)";
+                    kanbanBtn.style.color = "#fff";
+                    kanbanBtn.style.border = "none";
+                    listBtn.style.background = "var(--input-bg)";
+                    listBtn.style.color = "var(--text-color)";
+                    listBtn.style.border = "1px solid var(--border-color)";
+                    listContainer.classList.add("hidden");
+                    kanbanContainer.classList.remove("hidden");
+                } else {
+                    listBtn.style.background = "var(--accent)";
+                    listBtn.style.color = "#fff";
+                    listBtn.style.border = "none";
+                    kanbanBtn.style.background = "var(--input-bg)";
+                    kanbanBtn.style.color = "var(--text-color)";
+                    kanbanBtn.style.border = "1px solid var(--border-color)";
+                    kanbanContainer.classList.add("hidden");
+                    listContainer.classList.remove("hidden");
+                }
+                updateURLParams();
+                renderTasks(cachedTasks);
+            });
         };
 
         window.allowDrop = function(ev) {
@@ -6580,14 +6604,32 @@ HTML_TEMPLATE = r"""
             localStorage.setItem("tasko_theme", currentTheme);
         };
 
+        function runWithViewTransition(update) {
+            if (!document.startViewTransition || motionIsReduced() || document.hidden) {
+                update();
+                return;
+            }
+            const root = document.documentElement;
+            root.classList.add("vt-active");
+            try {
+                const transition = document.startViewTransition(update);
+                transition.finished.catch(() => {}).finally(() => root.classList.remove("vt-active"));
+            } catch (err) {
+                root.classList.remove("vt-active");
+                update();
+            }
+        }
+
         window.switchSection = function(sectionId, btnElement) {
-            document.querySelectorAll(".section-view").forEach(el => el.classList.add("hidden"));
-            const target = document.getElementById(sectionId);
-            target.classList.remove("hidden");
-            const scroller = document.querySelector(".main-content");
-            if (scroller) scroller.scrollTop = 0;
-            document.querySelectorAll(".nav-item").forEach(el => el.classList.remove("active"));
-            if (btnElement) btnElement.classList.add("active");
+            runWithViewTransition(() => {
+                document.querySelectorAll(".section-view").forEach(el => el.classList.add("hidden"));
+                const target = document.getElementById(sectionId);
+                target.classList.remove("hidden");
+                const scroller = document.querySelector(".main-content");
+                if (scroller) scroller.scrollTop = 0;
+                document.querySelectorAll(".nav-item").forEach(el => el.classList.remove("active"));
+                if (btnElement) btnElement.classList.add("active");
+            });
             if (sectionId === "chatSection") loadChatChannels();
             if (sectionId === "hrSection") loadHr();
             if (sectionId === "assignSection" || sectionId === "routinesConfigSection") loadScheduling();
@@ -8578,10 +8620,30 @@ HTML_TEMPLATE = r"""
             } catch (err) { console.log("Workflow overview failed:", err); }
         }
 
+        const statCountFrames = new WeakMap();
         function renderDashboardStats(tasks, history) {
             const set = (id, value) => {
                 const el = document.getElementById(id);
-                if (el) el.textContent = value;
+                if (!el) return;
+                const old = Number(el.textContent);
+                const animate = typeof value === "number" && Number.isFinite(old)
+                    && /^\d+$/.test((el.textContent || "").trim()) && old !== value && !motionIsReduced();
+                if (!animate) {
+                    el.textContent = value;
+                    return;
+                }
+                const prior = statCountFrames.get(el);
+                if (prior) cancelAnimationFrame(prior);
+                const started = performance.now();
+                const duration = 320;
+                const tick = (now) => {
+                    const ratio = Math.min(1, (now - started) / duration);
+                    const eased = 1 - Math.pow(1 - ratio, 3);
+                    el.textContent = Math.round(old + (value - old) * eased);
+                    if (ratio < 1) statCountFrames.set(el, requestAnimationFrame(tick));
+                    else { el.textContent = value; statCountFrames.delete(el); }
+                };
+                statCountFrames.set(el, requestAnimationFrame(tick));
             };
             const list = Array.isArray(tasks) ? tasks : [];
             const events = Array.isArray(history) ? history : [];
