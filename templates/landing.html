@@ -916,8 +916,10 @@
         .download-card p { margin: 0; color: var(--subtext); font-size: 0.8rem; line-height: 1.55; }
         .download-card .download-status { margin-top: auto; padding-top: 10px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #a8b7ac; }
         .download-card.is-available { border-color: rgba(234, 179, 8, 0.45); background: linear-gradient(160deg, rgba(234, 179, 8, 0.085), var(--card-bg) 62%); }
-        .download-card .download-button { display: inline-flex; align-items: center; justify-content: center; margin-top: auto; padding: 10px 14px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 0.82rem; font-weight: 700; transition: background-color 0.2s ease, transform 0.2s ease; }
-        .download-card .download-button:hover { background: var(--evergreen-hover, #166534); transform: translateY(-1px); }
+        .download-card .download-button { display: inline-flex; align-items: center; justify-content: center; margin-top: auto; padding: 10px 14px; border-radius: 9px; background: var(--accent); color: #fff; font-family: inherit; font-size: 0.82rem; font-weight: 700; transition: background-color 0.2s ease, transform 0.2s ease; }
+        .download-card .download-button:not(:disabled):hover { background: var(--evergreen-hover, #166534); transform: translateY(-1px); }
+        .download-card .download-button.is-disabled,
+        .download-card .download-button:disabled { background: transparent; color: var(--subtext); border: 1px solid var(--card-border); opacity: 0.78; cursor: not-allowed; transform: none; }
         .download-meta { color: var(--subtext); font-size: 0.72rem; line-height: 1.5; }
         .download-fineprint { color: var(--subtext); font-size: 0.68rem; line-height: 1.5; }
         .download-checksum { margin-top: 8px; color: var(--subtext); font-size: 0.61rem; line-height: 1.45; word-break: break-all; }
@@ -1389,7 +1391,8 @@
                     <span class="platform">macOS Desktop</span>
                     <h3>Tasko for macOS</h3>
                     <p>Native macOS experience prepared for Developer ID signing and notarisation.</p>
-                    <span class="download-status">Installer coming soon</span>
+                    <button type="button" class="download-button is-disabled" disabled aria-disabled="true">Coming Soon</button>
+                    <span class="download-fineprint">macOS installer is not available yet.</span>
                 </div>
                 <div class="download-card is-available">
                     <span class="platform">Android</span>
@@ -1408,7 +1411,8 @@
                     <span class="platform">iOS</span>
                     <h3>Tasko for iPhone</h3>
                     <p>Capacitor iOS project prepared for App Store distribution.</p>
-                    <span class="download-status">App Store coming soon</span>
+                    <button type="button" class="download-button is-disabled" disabled aria-disabled="true">Coming Soon</button>
+                    <span class="download-fineprint">App Store release is not available yet.</span>
                 </div>
             </div>
             <div class="download-note reveal">

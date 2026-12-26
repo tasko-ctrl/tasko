@@ -233,6 +233,11 @@ def test_landing_and_app_pages(client):
     assert len(android_apk.data) == 36592076
     assert hashlib.sha256(android_apk.data).hexdigest() == (
         "4826bb74c4569aae0f5cff9f76b5e61800bb269a36a547e55c38a40f86e7c4e9")
+    assert landing.count('class="download-button is-disabled" disabled aria-disabled="true">Coming Soon</button>') == 2
+    assert "macOS installer is not available yet." in landing
+    assert "App Store release is not available yet." in landing
+    assert "Installer coming soon" not in landing
+    assert "App Store coming soon" not in landing
     app_page = client.get("/app").get_data(as_text=True)
     assert 'name="viewport"' in app_page
     assert "*, *::before, *::after { box-sizing: border-box; }" in app_page
