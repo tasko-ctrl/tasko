@@ -221,6 +221,18 @@ def test_landing_and_app_pages(client):
     assert len(installer.data) == 1888612
     assert hashlib.sha256(installer.data).hexdigest() == (
         "07585e8d5da654be5fdb1328f65487c9472f18a5c93a3f33c473e9e9299d15c7")
+    assert 'href="/static/downloads/Tasko-Workspace-android-universal.apk"' in landing
+    assert "34.90 MB" in landing
+    assert "Signed with v2/v3 APK Signature Scheme" in landing
+    assert 'data-copy="4826bb74c4569aae0f5cff9f76b5e61800bb269a36a547e55c38a40f86e7c4e9"' in landing
+    android_apk = client.get("/static/downloads/Tasko-Workspace-android-universal.apk")
+    assert android_apk.status_code == 200
+    assert android_apk.mimetype == "application/vnd.android.package-archive"
+    assert "attachment" in android_apk.headers.get("Content-Disposition", "")
+    assert "Tasko-Workspace-android-universal.apk" in android_apk.headers.get("Content-Disposition", "")
+    assert len(android_apk.data) == 36592076
+    assert hashlib.sha256(android_apk.data).hexdigest() == (
+        "4826bb74c4569aae0f5cff9f76b5e61800bb269a36a547e55c38a40f86e7c4e9")
     app_page = client.get("/app").get_data(as_text=True)
     assert 'name="viewport"' in app_page
     assert "*, *::before, *::after { box-sizing: border-box; }" in app_page

@@ -921,6 +921,9 @@
         .download-meta { color: var(--subtext); font-size: 0.72rem; line-height: 1.5; }
         .download-fineprint { color: var(--subtext); font-size: 0.68rem; line-height: 1.5; }
         .download-checksum { margin-top: 8px; color: var(--subtext); font-size: 0.61rem; line-height: 1.45; word-break: break-all; }
+        .download-checksum code { display: block; padding: 7px 8px; border: 1px solid var(--card-border); border-radius: 7px; background: rgba(15, 23, 42, 0.35); color: var(--subtext); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.61rem; line-height: 1.5; word-break: break-all; overflow-wrap: anywhere; }
+        .download-copy { width: auto; margin-top: 5px; padding: 4px 8px; border: 1px solid var(--card-border); border-radius: 6px; background: transparent; color: var(--text-color); font: inherit; font-size: 0.66rem; font-weight: 600; cursor: pointer; }
+        .download-copy:hover { border-color: var(--champagne, #EAB308); color: var(--champagne, #EAB308); }
         .download-note { margin-top: 16px; padding: 13px 16px; border: 1px solid rgba(230, 189, 115, 0.25); border-radius: 12px; color: #c9d5cb; font-size: 0.8rem; line-height: 1.6; background: rgba(6, 44, 29, 0.38); }
         @media (max-width: 900px) { .download-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
         @media (max-width: 520px) { .download-grid { grid-template-columns: 1fr; } }
@@ -1365,8 +1368,8 @@
             <div class="eyebrow reveal">Applications</div>
             <h2 class="section-title reveal">Tasko Goes Wherever You Work.</h2>
             <p class="reveal" style="color:var(--subtext); max-width:700px; margin:-8px 0 22px;">
-                One intelligent workspace. Every device. The Windows desktop installer is available now;
-                macOS, Android and iOS packages will appear here only when verified builds are available.
+                One intelligent workspace. Every device. The Windows desktop installer and Android APK are available now;
+                macOS and iOS packages will appear here only when verified builds are available.
             </p>
             <div class="download-grid reveal">
                 <div class="download-card is-available">
@@ -1376,7 +1379,11 @@
                     <div class="download-meta">Version {{ windows_download.version }} · {{ windows_download.architecture }} · {{ '%.2f'|format(windows_download.size_bytes / 1048576) }} MB<br>{{ windows_download.requirements }}</div>
                     <a class="download-button" href="/downloads/windows" download>Download for Windows</a>
                     <span class="download-fineprint">Unsigned build — Windows SmartScreen may ask you to confirm.</span>
-                    <div class="download-checksum">SHA-256: {{ windows_download.sha256 }}</div>
+                    <div class="download-checksum">
+                        <span>SHA-256</span>
+                        <code>{{ windows_download.sha256 }}</code>
+                        <button type="button" class="download-copy" data-copy="{{ windows_download.sha256 }}" onclick="copyChecksum(this)">Copy checksum</button>
+                    </div>
                 </div>
                 <div class="download-card">
                     <span class="platform">macOS Desktop</span>
@@ -1384,11 +1391,18 @@
                     <p>Native macOS experience prepared for Developer ID signing and notarisation.</p>
                     <span class="download-status">Installer coming soon</span>
                 </div>
-                <div class="download-card">
+                <div class="download-card is-available">
                     <span class="platform">Android</span>
                     <h3>Tasko for Android</h3>
-                    <p>Capacitor build with camera, gallery uploads, notifications and offline support.</p>
-                    <span class="download-status">APK coming soon</span>
+                    <p>Universal Android APK with camera and gallery uploads, notifications and offline support.</p>
+                    <div class="download-meta">{{ '%.2f'|format(android_download.size_bytes / 1048576) }} MB · {{ android_download.requirements }}<br>Signed with {{ android_download.signing }}</div>
+                    <a class="download-button" href="/static/downloads/Tasko-Workspace-android-universal.apk" download>Download APK</a>
+                    <span class="download-fineprint">Sideloading: allow installation from this source when Android asks. Verify the SHA-256 after download if needed.</span>
+                    <div class="download-checksum">
+                        <span>SHA-256</span>
+                        <code>{{ android_download.sha256 }}</code>
+                        <button type="button" class="download-copy" data-copy="{{ android_download.sha256 }}" onclick="copyChecksum(this)">Copy checksum</button>
+                    </div>
                 </div>
                 <div class="download-card">
                     <span class="platform">iOS</span>
@@ -1679,6 +1693,33 @@
             } else { visible = true; syncPause(); }
             frame.classList.toggle("is-paused", isPaused());
         })();
+        function copyChecksum(button) {
+            const value = button.getAttribute("data-copy") || "";
+            const original = button.textContent;
+            const showCopied = () => {
+                button.textContent = "Copied";
+                setTimeout(() => { button.textContent = original; }, 1600);
+            };
+            const fallbackCopy = () => {
+                const area = document.createElement("textarea");
+                area.value = value;
+                area.setAttribute("readonly", "");
+                area.style.position = "fixed";
+                area.style.opacity = "0";
+                document.body.appendChild(area);
+                area.select();
+                let copied = false;
+                try { copied = document.execCommand("copy"); } catch (err) {}
+                document.body.removeChild(area);
+                if (copied) showCopied();
+                else button.textContent = "Select checksum above";
+            };
+            if (navigator.clipboard && window.isSecureContext) {
+                navigator.clipboard.writeText(value).then(showCopied).catch(fallbackCopy);
+            } else {
+                fallbackCopy();
+            }
+        }
     </script>
 </body>
 </html>

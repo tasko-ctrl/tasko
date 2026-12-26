@@ -260,6 +260,15 @@ WINDOWS_DOWNLOAD = {
     "requirements": "Windows 10/11 · 64-bit · WebView2",
 }
 
+ANDROID_DOWNLOAD = {
+    "filename": "Tasko-Workspace-android-universal.apk",
+    "size_bytes": 36592076,
+    "sha256": "4826bb74c4569aae0f5cff9f76b5e61800bb269a36a547e55c38a40f86e7c4e9",
+    "signed": True,
+    "signing": "v2/v3 APK Signature Scheme",
+    "requirements": "Android 7.0+",
+}
+
 # Public activity display switches from illustrative values to real aggregates
 # only after the workspace reaches this many registered accounts.
 REAL_STATISTICS_THRESHOLD = 1000
@@ -9766,9 +9775,29 @@ def download_windows():
     )
 
 
+@app.route("/static/downloads/Tasko-Workspace-android-universal.apk")
+def download_android_apk():
+    """Serve the signed Android APK as an attachment with the correct MIME type."""
+    path = os.path.join(BASE_DIR, "static", "downloads", ANDROID_DOWNLOAD["filename"])
+    if not os.path.isfile(path):
+        abort(404)
+    return send_file(
+        path,
+        as_attachment=True,
+        download_name=ANDROID_DOWNLOAD["filename"],
+        mimetype="application/vnd.android.package-archive",
+        max_age=0,
+    )
+
+
 @app.route("/")
 def landing_page():
-    return render_template("landing.html", christmas=CHRISTMAS_OFFER, windows_download=WINDOWS_DOWNLOAD)
+    return render_template(
+        "landing.html",
+        christmas=CHRISTMAS_OFFER,
+        windows_download=WINDOWS_DOWNLOAD,
+        android_download=ANDROID_DOWNLOAD,
+    )
 
 
 DEMO_HTML = r"""<!DOCTYPE html>
