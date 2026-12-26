@@ -262,8 +262,8 @@ WINDOWS_DOWNLOAD = {
 
 ANDROID_DOWNLOAD = {
     "filename": "Tasko-Workspace-android-universal.apk",
-    "size_bytes": 36592076,
-    "sha256": "4826bb74c4569aae0f5cff9f76b5e61800bb269a36a547e55c38a40f86e7c4e9",
+    "size_bytes": 36678428,
+    "sha256": "0c545298978ee6225be712171fc4f1a02093cac6526951b660cf0ef9ecbbb742",
     "signed": True,
     "signing": "v2/v3 APK Signature Scheme",
     "requirements": "Android 7.0+",
