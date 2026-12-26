@@ -238,6 +238,8 @@ def test_landing_and_app_pages(client):
     assert "App Store release is not available yet." in landing
     assert "Installer coming soon" not in landing
     assert "App Store coming soon" not in landing
+    assert "PWA available for macOS, iOS, Android, and Windows" in landing
+    assert "native apps available for Android and Windows" in landing
     app_page = client.get("/app").get_data(as_text=True)
     assert 'name="viewport"' in app_page
     assert "*, *::before, *::after { box-sizing: border-box; }" in app_page
