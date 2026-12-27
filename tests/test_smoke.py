@@ -1206,6 +1206,36 @@ def _employee_task(client, suffix):
     return employee, tasks[0]["id"], image
 
 
+def test_assignee_can_disable_ai_and_complete_manually(client):
+    employee, task_id, image = _employee_task(client, "AIOFF")
+    tasks = client.get("/api/data", headers=auth(employee["token"])).get_json()["tasks"]
+    assert tasks[0]["ai_verification"] == 1
+
+    # Sequential workflow steps must keep AI verification enabled.
+    with Tasko.get_db() as conn:
+        conn.execute("UPDATE tasks SET workflow_id = 999 WHERE id = ?", (task_id,))
+    blocked = client.post("/api/tasks/ai-verification", headers=auth(employee["token"]), json={
+        "task_id": task_id, "enabled": False})
+    assert blocked.status_code == 409
+    with Tasko.get_db() as conn:
+        conn.execute("UPDATE tasks SET workflow_id = NULL WHERE id = ?", (task_id,))
+
+    disabled = client.post("/api/tasks/ai-verification", headers=auth(employee["token"]), json={
+        "task_id": task_id, "enabled": False})
+    assert disabled.status_code == 200
+    proof = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json={
+        "task_id": task_id, "image": image})
+    assert proof.status_code == 400
+    assert "turned off" in proof.get_json()["error"]
+
+    completed = client.post("/api/tasks/complete-manually", headers=auth(employee["token"]),
+                            json={"task_id": task_id})
+    assert completed.status_code == 200
+    task = client.get("/api/data", headers=auth(employee["token"])).get_json()["tasks"][0]
+    assert task["status"] == "Completed"
+    assert "without AI verification" in task["ai_comment"]
+
+
 def _fake_gemini(fail_models=(), error="404 NOT_FOUND: model not found", calls=None):
     class FakeParsed:
         def model_dump(self):

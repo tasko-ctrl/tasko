@@ -934,6 +934,7 @@ def init_db():
             ("workflow_step_id", "workflow_step_id INTEGER"),
             ("workflow_order", "workflow_order INTEGER"),
             ("workflow_locked", "workflow_locked INTEGER DEFAULT 0"),
+            ("ai_verification", "ai_verification INTEGER NOT NULL DEFAULT 1"),
         ):
             existing_cols = [r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
             if column not in existing_cols:
@@ -8587,7 +8588,7 @@ HTML_TEMPLATE = r"""
                     (data.tasks || []).map(t => [
                         t.id, t.status, t.title, (t.description || "").length, t.assigned_to,
                         t.priority, t.deadline, t.proof_path ? 1 : 0, t.ai_needs_review ? 1 : 0,
-                        (t.ai_comment || "").length, t.created_by || ""
+                        (t.ai_comment || "").length, t.created_by || "", t.ai_verification ? 1 : 0
                     ].join(":")).join(","),
                     (data.routines || []).map(r => [
                         r.id, r.title, r.assigned_to, r.today_status, r.today_done_by || ""
@@ -8902,6 +8903,77 @@ HTML_TEMPLATE = r"""
             }
         }
 
+        function taskVerificationHtml(t) {
+            if (t.assigned_to !== currentUser.name || t.status === "Completed") return "";
+            const workflowLocked = !!t.workflow_id;
+            const aiOn = workflowLocked || t.ai_verification !== 0;
+            const checked = aiOn ? "checked" : "";
+            const disabled = workflowLocked ? "disabled" : "";
+            const toggle = `
+                <label style="display:flex; align-items:center; gap:8px; font-size:0.82em; color:var(--subtext); margin:0 0 12px; cursor:${workflowLocked ? "not-allowed" : "pointer"};">
+                    <input type="checkbox" id="aiToggle_${t.id}" ${checked} ${disabled} onchange="window.toggleTaskAI(${t.id}, this.checked)" style="width:auto; margin:0; accent-color:var(--accent);">
+                    AI verification ${workflowLocked ? "(required for this workflow step)" : ""}
+                </label>`;
+            if (!aiOn) {
+                return `
+                    <div style="margin-top: 16px; border-top: 1px solid var(--border-color); padding-top: 16px;">
+                        ${toggle}
+                        <p style="font-size:0.82em; color:var(--subtext); margin:0 0 10px;">AI verification is off. You can mark this task complete without uploading proof.</p>
+                        <button type="button" id="completeManualBtn_${t.id}" onclick="window.completeTaskWithoutAI(${t.id})" style="background:var(--accent); padding:10px 16px; font-size:0.9em; width:auto;">Mark complete without AI</button>
+                    </div>`;
+            }
+            return `
+                <div style="margin-top: 16px; border-top: 1px solid var(--border-color); padding-top: 16px;">
+                    ${toggle}
+                    <label style="font-size:0.85em; display:block; margin-bottom:8px; color:var(--subtext);">Upload Proof Image for AI Verification:</label>
+                    <input type="file" id="proofFile_${t.id}" accept="image/jpeg,image/png,image/webp" style="margin-bottom:10px; padding:8px;" onchange="window.handleFileSelect(${t.id}, this)">
+                    <button type="button" id="submitProofBtn_${t.id}" onclick="window.submitProof(${t.id})" style="background:#059669; padding:10px 16px; font-size:0.9em; width:auto;">Submit Proof</button>
+                </div>`;
+        }
+
+        window.toggleTaskAI = async function(taskId, enabled) {
+            try {
+                const res = await apiFetch("/api/tasks/ai-verification", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ task_id: taskId, enabled: !!enabled })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.error || "Could not change AI verification.", "error");
+                    lastDataSignature = "";
+                    loadDashboardData();
+                    return;
+                }
+                showToast(enabled ? "AI verification is on for this task." : "AI verification is off for this task.", "info");
+                lastDataSignature = "";
+                loadDashboardData();
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+                lastDataSignature = "";
+                loadDashboardData();
+            }
+        };
+
+        window.completeTaskWithoutAI = async function(taskId) {
+            if (!confirm("Mark this task complete without AI verification?")) return;
+            try {
+                const res = await apiFetch("/api/tasks/complete-manually", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ task_id: taskId })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.error || "Could not complete this task.", "error");
+                    return;
+                }
+                showToast("Task marked complete.");
+                lastDataSignature = "";
+                loadDashboardData();
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            }
+        };
+
         function renderListView(tasks) {
             const container = document.getElementById("myTasksList");
             if (tasks.length === 0) {
@@ -8922,16 +8994,8 @@ HTML_TEMPLATE = r"""
                 const isOverdue = !!t.deadline && t.status === "Pending" && new Date(t.deadline).getTime() < Date.now();
                 const overdueBadge = isOverdue ? ' <span class="badge-failed"><span class="pulsing-dot"></span>Overdue</span>' : "";
                 const reviewBadge = t.ai_needs_review ? ' <span class="badge-pending">Needs review</span>' : "";
-                let actionHtml = "";
-                if (isMine && t.status !== "Completed") {
-                    actionHtml = `
-                        <div style="margin-top: 16px; border-top: 1px solid var(--border-color); padding-top: 16px;">
-                            <label style="font-size:0.85em; display:block; margin-bottom:8px; color:var(--subtext);">Upload Proof Image for AI Verification:</label>
-                            <input type="file" id="proofFile_${t.id}" accept="image/jpeg,image/png,image/webp" style="margin-bottom:10px; padding:8px;" onchange="window.handleFileSelect(${t.id}, this)">
-                            <button type="button" id="submitProofBtn_${t.id}" onclick="window.submitProof(${t.id})" style="background:#059669; padding:10px 16px; font-size:0.9em; width:auto;">Submit Proof</button>
-                        </div>
-                    `;
-                }
+                const aiOffBadge = t.status !== "Completed" && t.ai_verification === 0 ? ' <span class="badge-pending">AI check off</span>' : "";
+                const actionHtml = taskVerificationHtml(t);
 
                 const proofButton = t.proof_path
                     ? `<button type="button" onclick="window.viewProof(${t.id})" style="width:auto; padding:6px 14px; font-size:0.85em; background:var(--input-bg); color:var(--text-color); border:1px solid var(--border-color); box-shadow:none;">View submitted proof</button>`
@@ -8970,7 +9034,7 @@ HTML_TEMPLATE = r"""
                                     Assigned to: ${escapeHtml(t.assigned_to)}${t.created_by ? ` - Assigned by: ${escapeHtml(t.created_by)}` : ""} - Priority: ${escapeHtml(t.priority)} - Deadline: ${escapeHtml(formatDeadline(t.deadline))}
                                 </div>
                             </div>
-                            <div>${statusBadge}${overdueBadge}${reviewBadge}</div>
+                            <div>${statusBadge}${overdueBadge}${reviewBadge}${aiOffBadge}</div>
                         </div>
                         ${t.ai_comment ? `<div style="margin-top:12px; font-size:0.85em; color:var(--subtext); background:var(--card-bg); padding:12px; border-radius:10px; border: 1px solid var(--border-color);"><strong>AI Feedback:</strong> ${escapeHtml(t.ai_comment)}${t.ai_needs_review ? ' <span class="badge-pending" style="margin-left:6px;">Needs review</span>' : ''}</div>` : ""}
                         ${actionHtml}
@@ -9095,12 +9159,8 @@ HTML_TEMPLATE = r"""
                     <div style="font-weight:600; font-size:0.95em; margin-bottom:6px;">${escapeHtml(t.title)}</div>
                     <div style="font-size:0.75em; color:var(--subtext); margin-bottom:8px;">Assigned: ${escapeHtml(t.assigned_to)}${t.created_by ? ` (by ${escapeHtml(t.created_by)})` : ""} - ${escapeHtml(t.priority)}</div>
                     ${t.ai_needs_review ? '<div style="margin-bottom:6px;"><span class="badge-pending">Needs human review</span></div>' : ""}
-                    ${(!canDrag && isMine && t.status !== "Completed") ? `
-                        <div style="margin-top:8px; border-top:1px solid var(--border-color); padding-top:8px;">
-                            <input type="file" id="proofFile_${t.id}" accept="image/jpeg,image/png,image/webp" style="font-size:0.75em; margin-bottom:6px; padding:4px;" onchange="window.handleFileSelect(${t.id}, this)">
-                            <button type="button" id="submitProofBtn_${t.id}" onclick="window.submitProof(${t.id})" style="background:#059669; padding:6px 12px; font-size:0.8em; width:100%;">Submit Proof</button>
-                        </div>
-                    ` : ""}
+                    ${(t.status !== "Completed" && t.ai_verification === 0) ? '<div style="margin-bottom:6px;"><span class="badge-pending">AI check off</span></div>' : ""}
+                    ${taskVerificationHtml(t)}
                     ${proofButton}
                     ${commentsButton}
                 </div>
@@ -12271,7 +12331,8 @@ def edit_task():
             conn.execute(
                 "UPDATE tasks SET title = ?, description = ?, assigned_to = ?, deadline = ?, priority = ?, "
                 "status = 'Pending', proof_path = '', completed_at = '', ai_comment = '', "
-                "ai_confidence = 0, ai_needs_review = 0 WHERE id = ? AND company_id = ?",
+                "ai_confidence = 0, ai_needs_review = 0, ai_verification = 1 "
+                "WHERE id = ? AND company_id = ?",
                 (title, description, assigned_to, deadline, priority, task_id, company_id)
             )
             log_history(conn, company_id,
@@ -12450,6 +12511,72 @@ def complete_routine():
     return jsonify({"success": True})
 
 
+@app.route("/api/tasks/ai-verification", methods=["POST"])
+@require_auth
+def set_task_ai_verification():
+    """Let the assignee choose whether a task uses AI proof verification."""
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    data = get_body()
+    task_id = parse_int(data.get("task_id"))
+    enabled = data.get("enabled")
+    if task_id is None or not isinstance(enabled, bool):
+        return jsonify({"error": "Invalid AI verification setting."}), 400
+    company_id = str(user["company_id"])
+    with get_db() as conn:
+        task = conn.execute("SELECT * FROM tasks WHERE id = ? AND company_id = ?",
+                            (task_id, company_id)).fetchone()
+        if not task:
+            return jsonify({"error": "Task not found."}), 404
+        if task["assigned_to"] != user["name"]:
+            return jsonify({"error": "Only the assignee can change AI verification for this task."}), 403
+        if task["status"] == "Completed":
+            return jsonify({"error": "Completed tasks cannot change verification mode."}), 400
+        if task["workflow_id"] and not enabled:
+            return jsonify({"error": "AI verification is required for sequential workflow steps."}), 409
+        conn.execute("UPDATE tasks SET ai_verification = ? WHERE id = ? AND company_id = ?",
+                     (1 if enabled else 0, task_id, company_id))
+        log_history(conn, company_id,
+                    f"Task '{task['title']}' AI verification turned {'on' if enabled else 'off'} by {user['name']}")
+    return jsonify({"success": True, "ai_verification": bool(enabled)})
+
+
+@app.route("/api/tasks/complete-manually", methods=["POST"])
+@require_auth
+def complete_task_without_ai():
+    """Assignees can complete a task themselves only when they turned AI verification off."""
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    task_id = parse_int(get_body().get("task_id"))
+    if task_id is None:
+        return jsonify({"error": "Invalid task."}), 400
+    company_id = str(user["company_id"])
+    with get_db() as conn:
+        task = conn.execute("SELECT * FROM tasks WHERE id = ? AND company_id = ?",
+                            (task_id, company_id)).fetchone()
+        if not task:
+            return jsonify({"error": "Task not found."}), 404
+        if task["assigned_to"] != user["name"]:
+            return jsonify({"error": "You can only complete tasks assigned to you."}), 403
+        if task["status"] == "Completed":
+            return jsonify({"error": "This task is already completed."}), 400
+        if task["workflow_id"]:
+            return jsonify({"error": "Sequential workflow steps require AI verification."}), 409
+        if int(task["ai_verification"] or 0) != 0:
+            return jsonify({"error": "Turn off AI verification before completing this task manually."}), 400
+        conn.execute(
+            "UPDATE tasks SET status = 'Completed', completed_at = ?, ai_comment = ?, ai_needs_review = 0 "
+            "WHERE id = ? AND company_id = ?",
+            (now_local().strftime("%Y-%m-%d %H:%M"),
+             "Completed by the assignee without AI verification.", task_id, company_id)
+        )
+        log_history(conn, company_id,
+                    f"Task '{task['title']}' completed manually by {user['name']} (AI verification off)")
+    return jsonify({"success": True, "status": "Completed"})
+
+
 @app.route("/api/tasks/verify-proof", methods=["POST"])
 @require_auth
 def verify_proof():
@@ -12500,6 +12627,9 @@ def verify_proof():
         return jsonify({"error": "You can only submit proof for tasks assigned to you."}), 403
     if task["status"] == "Completed":
         return jsonify({"error": "This task is already completed."}), 400
+    if int(task["ai_verification"] or 0) == 0:
+        return jsonify({"error": "AI verification is turned off for this task. "
+                                 "Mark it complete without uploading proof."}), 400
     if is_rate_limited("proof_task", f"{user['email']}:{task_id}", 1, 10):
         return jsonify({"error": "Give this task a few seconds between proof uploads."}), 429
     if is_rate_limited("proof_workspace", str(user["company_id"]), 40, 300):
