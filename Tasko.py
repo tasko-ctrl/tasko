@@ -216,21 +216,15 @@ FLOW_GATED_FEATURES = {
     "employee_permissions": "Employee permissions",
     "team_chat": "Channels, DMs & file sharing",
 }
-FLOW_HEADCOUNT_TIERS = ["1-50", "51-100"]
-FLOW_COMPANY_PRICES = {          # whole-company monthly price in rupees
-    "51-100": 7999,
-}
-# The number of people each self-serve tier can cover.
-FLOW_TIER_MAX_SEATS = {
-    "1-50": 50,
-    "51-100": 100,
-}
-# A self-serve plan can never cover more than 100 people. Above that, Flow is
-# sold by the team and checkout is disabled.
-FLOW_SELF_SERVE_MAX_SEATS = 100
+FLOW_FREE_MAX_USERS = 4          # up to this many users, Flow is free for everyone
+FLOW_PRICE_PER_USER = 150        # from 5 users onward: CEO pays users x Rs 150
+FLOW_HEADCOUNT_TIERS = ["1-4", "5+"]
+FLOW_COMPANY_PRICES = {"5+": FLOW_PRICE_PER_USER}
 FLOW_MAX_COMPANY_SIZE = 100000
+FLOW_SELF_SERVE_MAX_SEATS = FLOW_MAX_COMPANY_SIZE
+FLOW_TIER_MAX_SEATS = {"1-4": FLOW_FREE_MAX_USERS, "5+": FLOW_SELF_SERVE_MAX_SEATS}
 DEFAULT_SEAT_LIMIT = 10          # used only for old workspaces that never chose a size
-FLOW_PER_SEAT_PRICE = 149        # monthly price for one person's own Flow subscription
+FLOW_PER_SEAT_PRICE = FLOW_PRICE_PER_USER
 FLOW_PLAN_DAYS = 30              # a confirmed Flow plan runs for 30 days
 FLOW_TRIAL_DAYS = 7              # one free trial per person / company, no auto-charge
 # Seasonal presentation only: the charged prices remain FLOW_PER_SEAT_PRICE and
@@ -243,10 +237,10 @@ CHRISTMAS_OFFER = {
     "per_seat_reference_display": "199",
     "per_seat_price": FLOW_PER_SEAT_PRICE,
     "per_seat_price_display": f"{FLOW_PER_SEAT_PRICE:,}",
-    "company_reference": 8599,
-    "company_reference_display": "8,599",
-    "company_price": FLOW_COMPANY_PRICES["51-100"],
-    "company_price_display": f"{FLOW_COMPANY_PRICES['51-100']:,}",
+    "company_reference": 199,
+    "company_reference_display": "199",
+    "company_price": FLOW_PRICE_PER_USER,
+    "company_price_display": f"{FLOW_PRICE_PER_USER:,}",
     "note": "New Year display price. Flow is sold in 30-day periods; struck-through prices are seasonal reference prices, not past charges.",
 }
 
@@ -1708,8 +1702,6 @@ def _effective_flow_seat_limit(plan):
                 paid = int(plan.get("seats") or 0)
                 if paid > 0:
                     limit = min(limit, paid)
-            elif plan.get("billing_mode") == "company":
-                limit = min(limit, FLOW_SELF_SERVE_MAX_SEATS)
     return limit
 
 
@@ -1720,25 +1712,19 @@ def workspace_seat_limit(conn, company_id):
 
 
 def normalize_tier_label(tier):
-    """Map the old five headcount bands onto the new three-tier model."""
+    """Map old labels onto the two current Flow bands."""
     value = str(tier or "").strip()
-    if value in ("1-50", "2-10", "10-50"):
-        return "1-50"
-    if value in ("51-100", "50-100"):
-        return "51-100"
-    if value in ("100+", "100-200", "200+"):
-        return "100+"
+    if value in ("1-4", "free"):
+        return "1-4"
+    if value in ("5+", "1-50", "2-10", "10-50", "51-100", "50-100", "100+", "100-200", "200+"):
+        return "5+"
     return value
 
 
 def required_company_tier(seat_limit):
-    """The cheapest tier that can cover this many people (or 100+ for contact sales)."""
+    """The current Flow band for this many people."""
     seat_limit = max(1, int(seat_limit or 0))
-    for tier in FLOW_HEADCOUNT_TIERS:
-        cap = FLOW_TIER_MAX_SEATS.get(tier)
-        if cap is not None and seat_limit <= cap:
-            return tier
-    return "100+"
+    return "1-4" if seat_limit <= FLOW_FREE_MAX_USERS else "5+"
 
 
 def tier_can_hold(tier, seat_limit):
@@ -1878,7 +1864,7 @@ def _payu_response_hash_variants(data, salt):
 
 
 def _payu_productinfo(billing_mode, headcount_tier):
-    label = "1-50 users" if billing_mode == "individual" else "51-100 company"
+    label = "personal Flow" if billing_mode == "individual" else "5+ users company Flow"
     return clean_text(f"Tasko Flow - {label} - 30 days", 100)
 
 
@@ -1953,39 +1939,65 @@ def personal_flow_status(conn, company_id, email):
 def flow_plan_status(conn, company_id, email=None):
     """The single source of truth the UI and API gating use.
 
-    A company-wide Flow plan covers every member. Otherwise, for workspaces with
-    1-50 people, only the individual employee with an active personal Flow
-    subscription is entitled to Flow features.
+    Up to 4 users: Flow features are free for everyone.
+    From 5 users: the CEO must pay users x Rs 150 for a 30-day company plan.
+    Old personal subscriptions remain active until their own expiry.
     """
     plan = ensure_workspace_plan(conn, company_id)
+    now_ts = int(time.time())
+    seats_used = workspace_seat_usage(conn, company_id)
+    free_covered = seats_used <= FLOW_FREE_MAX_USERS
     stored_tier = plan.get("plan_tier") or "free"
     workspace_expiry = int(plan.get("plan_expires_at") or 0)
-    now_ts = int(time.time())
-    workspace_expired = bool(stored_tier == "flow" and workspace_expiry and workspace_expiry <= now_ts)
-    workspace_active = stored_tier == "flow" and not workspace_expired
+    workspace_time_expired = bool(stored_tier == "flow" and workspace_expiry
+                                  and workspace_expiry <= now_ts)
+    raw_workspace_active = bool(stored_tier == "flow" and workspace_expiry > now_ts)
+    paid_seats = int(plan.get("seats") or 0)
+    workspace_billing_mode = plan.get("billing_mode") or ""
+    workspace_covered = (workspace_billing_mode != "company" or paid_seats >= seats_used)
+    workspace_active = bool(raw_workspace_active and workspace_covered)
+    needs_renewal = bool(raw_workspace_active and not workspace_covered)
     personal = personal_flow_status(conn, company_id, email)
-    active = workspace_active or personal["active"]
-    expired = bool(not active and (workspace_expired or personal["expired"]))
-    if workspace_active:
-        selected_expiry = workspace_expiry
-        scope = "workspace" if plan.get("billing_mode") == "individual" else "company"
-        is_trial = bool(plan.get("is_trial"))
-    elif personal["active"]:
-        selected_expiry = int(personal["plan_expires_at"] or 0)
-        scope = "person"
-        is_trial = personal["is_trial"]
-    elif workspace_expired:
-        selected_expiry = workspace_expiry
-        scope = ""
-        is_trial = bool(plan.get("is_trial"))
-    elif personal["expired"]:
-        selected_expiry = int(personal["plan_expires_at"] or 0)
-        scope = ""
-        is_trial = personal["is_trial"]
-    else:
+    personal_active = bool(personal["active"])
+    active = free_covered or workspace_active or personal_active
+    expired = bool(not active and (workspace_time_expired or personal["expired"]))
+
+    if free_covered:
+        scope = "free"
         selected_expiry = 0
-        scope = ""
         is_trial = False
+        billing_mode = "free"
+    elif workspace_active:
+        scope = "workspace" if workspace_billing_mode == "individual" else "company"
+        selected_expiry = workspace_expiry
+        is_trial = bool(plan.get("is_trial"))
+        billing_mode = workspace_billing_mode
+    elif needs_renewal:
+        scope = "company"
+        selected_expiry = workspace_expiry
+        is_trial = bool(plan.get("is_trial"))
+        billing_mode = "company"
+    elif personal_active:
+        scope = "person"
+        selected_expiry = int(personal["plan_expires_at"] or 0)
+        is_trial = personal["is_trial"]
+        billing_mode = "individual"
+    elif workspace_time_expired:
+        scope = ""
+        selected_expiry = workspace_expiry
+        is_trial = bool(plan.get("is_trial"))
+        billing_mode = workspace_billing_mode
+    elif personal["expired"]:
+        scope = ""
+        selected_expiry = int(personal["plan_expires_at"] or 0)
+        is_trial = personal["is_trial"]
+        billing_mode = "individual"
+    else:
+        scope = ""
+        selected_expiry = 0
+        is_trial = False
+        billing_mode = workspace_billing_mode or "free"
+
     days_left = None
     expires_display = None
     if selected_expiry:
@@ -1993,46 +2005,46 @@ def flow_plan_status(conn, company_id, email=None):
         if active:
             days_left = max(0, (selected_expiry - now_ts + 86399) // 86400)
     seat_limit = _effective_flow_seat_limit(plan)
-    seats_used = workspace_seat_usage(conn, company_id)
     stored_headcount_tier = normalize_tier_label(plan.get("headcount_tier") or "")
-    company_band = 51 <= seats_used <= 100
+    trial_used = bool(plan.get("trial_used"))
     is_ceo = False
     if email:
         who = conn.execute("SELECT role FROM users WHERE email = ? AND company_id = ?",
                            (str(email), str(company_id))).fetchone()
         is_ceo = bool(who and who["role"] == "CEO")
-    if company_band:
-        trial_used = bool(plan.get("trial_used"))
-        trial_available = bool(not active and not expired and is_ceo and not trial_used)
-    else:
-        trial_used = bool(personal["trial_used"])
-        trial_available = bool(seats_used <= 50 and not active and not expired
-                               and bool(email) and not trial_used)
-    if personal["active"] and not workspace_active:
-        billing_mode = "individual"
-        headcount_tier = "1-50"
+    trial_available = bool(not free_covered and not raw_workspace_active
+                           and seats_used > FLOW_FREE_MAX_USERS and is_ceo and not trial_used)
+
+    if free_covered:
+        seats = 0
+        headcount_tier = "1-4"
+    elif scope in ("company", "workspace") or needs_renewal or workspace_time_expired:
+        seats = paid_seats
+        headcount_tier = "5+" if seats_used > FLOW_FREE_MAX_USERS else "1-4"
+    elif personal_active or personal["expired"]:
         seats = 1
-    elif workspace_active:
-        billing_mode = plan.get("billing_mode") or ""
-        headcount_tier = stored_headcount_tier
-        seats = int(plan.get("seats") or 0)
+        headcount_tier = "5+" if seats_used > FLOW_FREE_MAX_USERS else "1-4"
     else:
-        billing_mode = plan.get("billing_mode") or ""
-        headcount_tier = stored_headcount_tier
-        seats = int(plan.get("seats") or 0)
+        seats = paid_seats
+        headcount_tier = "5+" if seats_used > FLOW_FREE_MAX_USERS else "1-4"
+
     return {
         "tier": "flow" if active else "free",
         "stored_tier": stored_tier,
         "active": active,
         "expired": expired,
         "is_trial": is_trial,
+        "scope": scope,
+        "free_covered": free_covered,
+        "free_max_users": FLOW_FREE_MAX_USERS,
+        "needs_renewal": needs_renewal,
+        "covered_seats": paid_seats,
+        "workspace_active": workspace_active,
+        "personal_active": personal_active,
+        "personal_expires_at": personal["plan_expires_at"],
         "trial_used": trial_used,
         "trial_available": trial_available,
         "trial_days": FLOW_TRIAL_DAYS,
-        "scope": scope,
-        "workspace_active": workspace_active,
-        "personal_active": personal["active"],
-        "personal_expires_at": personal["plan_expires_at"],
         "billing_mode": billing_mode,
         "headcount_tier": headcount_tier,
         "seats": seats,
@@ -2041,7 +2053,7 @@ def flow_plan_status(conn, company_id, email=None):
         "seats_used": seats_used,
         "seats_remaining": max(0, seat_limit - seats_used),
         "is_full": seats_used >= seat_limit,
-        "required_tier": required_company_tier(seat_limit),
+        "required_tier": required_company_tier(seats_used),
         "requires_contact": seats_used > FLOW_SELF_SERVE_MAX_SEATS,
         "max_self_serve_seats": FLOW_SELF_SERVE_MAX_SEATS,
         "contact_email": FLOW_CONTACT_EMAIL,
@@ -2049,7 +2061,8 @@ def flow_plan_status(conn, company_id, email=None):
         "plan_expires_at": selected_expiry or None,
         "plan_expires_at_display": expires_display,
         "days_left": days_left,
-        "price_per_seat": FLOW_PER_SEAT_PRICE,
+        "price_per_seat": FLOW_PRICE_PER_USER,
+        "price_per_user": FLOW_PRICE_PER_USER,
         "company_prices": dict(FLOW_COMPANY_PRICES),
         "headcount_tiers": list(FLOW_HEADCOUNT_TIERS),
         "provider": FLOW_PAYMENT_PROVIDER,
@@ -2058,76 +2071,28 @@ def flow_plan_status(conn, company_id, email=None):
         "features": dict(FLOW_GATED_FEATURES),
     }
 
-
-def flow_checkout_amount(conn, company_id, billing_mode, headcount_tier, requested_limit=None):
+def flow_checkout_amount(conn, company_id, billing_mode, headcount_tier=None, requested_limit=None):
     """Return (amount_paise, seats, seat_limit) for a checkout, or raise.
 
-    New tiers:
-      * 1-50 people  -> each person buys their own Flow for Rs 149/month
-      * 51-100 people -> the CEO pays flat Rs 7,999/month for everyone
-      * 100+ people  -> no self-serve checkout (contact sales)
-
-    The amount is always derived from the workspace's real seat usage and the
-    requested target; a client-supplied price is never used.
+    Current Flow rules:
+      * 1-4 users  -> Flow is free for everyone; no checkout.
+      * 5+ users   -> the CEO pays one company plan: users x Rs 150 per 30 days.
+      * Every user in the workspace is included; old client-supplied seat blocks
+        and prices are ignored.
     """
-    billing_mode = normalize_billing_mode(billing_mode)
-    if billing_mode is None:
+    mode = normalize_billing_mode(billing_mode)
+    if mode is None:
         raise ValueError("Please choose a Flow plan.")
-    used = workspace_seat_usage(conn, company_id)
-    if used > FLOW_SELF_SERVE_MAX_SEATS:
+    seats_used = workspace_seat_usage(conn, company_id)
+    if seats_used <= FLOW_FREE_MAX_USERS:
+        raise ValueError("Flow is free for up to 4 users. No payment is needed.")
+    if mode != "company":
+        raise ValueError("From 5 users, the CEO pays once for everyone through the company plan.")
+    if seats_used > FLOW_SELF_SERVE_MAX_SEATS:
         raise FlowContactSales(FLOW_CONTACT_MESSAGE)
-
-    requested = int(requested_limit) if requested_limit else None
-    if billing_mode == "individual":
-        # A personal subscription is always for the payer only; legacy clients
-        # that still send a company_size field cannot buy seats for others.
-        requested = None
-    if requested is not None and requested > FLOW_SELF_SERVE_MAX_SEATS:
-        raise FlowContactSales(FLOW_CONTACT_MESSAGE)
-    if requested is not None and requested < used:
-        raise ValueError(
-            f"This workspace already has {used} people, so the people limit cannot be {requested}."
-        )
-
     current_limit = workspace_seat_limit(conn, company_id)
-    target = requested if requested is not None else current_limit
-    if target > FLOW_SELF_SERVE_MAX_SEATS:
-        # A legacy oversized limit should not force contact sales when the
-        # workspace actually has fewer people; fall back to the real headcount.
-        target = max(used, 1)
-    if target < used:
-        target = used
-
-    tier = normalize_tier_label(headcount_tier)
-    if billing_mode == "individual":
-        if used > 50:
-            raise ValueError(
-                "Workspaces with more than 50 people need the 51-100 company plan, "
-                "paid once by the CEO."
-            )
-        if tier in ("51-100", "100+"):
-            raise ValueError("The per-user plan is only for workspaces with up to 50 people.")
-        # One person buys one personal subscription. Requested seat blocks are
-        # deliberately ignored: in the 1-50 band nobody can pay for everyone else.
-        return FLOW_PER_SEAT_PRICE * 100, 1, current_limit
-
-    if billing_mode == "company":
-        if used <= 50:
-            raise ValueError(
-                "The CEO-paid company plan is only for workspaces with 51-100 people. "
-                "In a smaller workspace each person pays for their own Flow."
-            )
-        # A company plan always covers the 51-100 band and can never preserve a
-        # legacy limit above 100.
-        company_limit = min(
-            FLOW_SELF_SERVE_MAX_SEATS,
-            max(used, min(max(target, 51), FLOW_SELF_SERVE_MAX_SEATS),
-                min(current_limit, FLOW_SELF_SERVE_MAX_SEATS))
-        )
-        return FLOW_COMPANY_PRICES["51-100"] * 100, count_billable_seats(conn, company_id), company_limit
-
-    raise ValueError("Please choose how you want to pay for Flow.")
-
+    seat_limit = min(FLOW_MAX_COMPANY_SIZE, max(seats_used, current_limit, 1))
+    return seats_used * FLOW_PRICE_PER_USER * 100, seats_used, seat_limit
 
 def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, provider,
                        provider_ref="", seat_limit=None, payer_email=""):
@@ -2201,67 +2166,39 @@ def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, pr
 
 
 def claim_flow_trial(conn, user, billing_mode=None):
-    """Activate one free, non-renewing Flow trial for a person or a 51-100 company."""
+    """Activate one free 7-day company Flow trial for a 5+ user workspace."""
     company_id = str(user["company_id"])
     seats_used = workspace_seat_usage(conn, company_id)
+    if seats_used <= FLOW_FREE_MAX_USERS:
+        raise ValueError("Flow is already free for up to 4 users, so no trial is needed.")
     if seats_used > FLOW_SELF_SERVE_MAX_SEATS:
         raise ValueError(FLOW_CONTACT_MESSAGE)
+    if user["role"] != "CEO":
+        raise PermissionError("Only the workspace CEO can start the company Flow trial.")
     now_ts = int(time.time())
     plan = ensure_workspace_plan(conn, company_id)
-    workspace_active = (plan.get("plan_tier") == "flow"
-                        and int(plan.get("plan_expires_at") or 0) > now_ts)
+    raw_workspace_active = (plan.get("plan_tier") == "flow"
+                            and int(plan.get("plan_expires_at") or 0) > now_ts)
+    if raw_workspace_active:
+        raise ValueError("Flow is already active for this workspace.")
+    if plan.get("trial_used"):
+        raise ValueError("This workspace has already used its free 7-day Flow trial.")
     expires_at = now_ts + FLOW_TRIAL_DAYS * 86400
-
-    if seats_used <= 50:
-        if workspace_active:
-            raise ValueError("Flow is already active for this workspace.")
-        personal = personal_flow_status(conn, company_id, user["email"])
-        if personal["active"]:
-            raise ValueError("Your Flow plan is already active.")
-        if personal["trial_used"]:
-            raise ValueError("You have already used your free 7-day Flow trial.")
-        conn.execute(
-            "INSERT INTO user_flow_plans (company_id, email, plan_tier, plan_expires_at, "
-            "trial_used, is_trial, updated_at) VALUES (?, ?, 'flow', ?, 1, 1, ?) "
-            "ON CONFLICT(company_id, email) DO UPDATE SET plan_tier = 'flow', "
-            "plan_expires_at = excluded.plan_expires_at, trial_used = 1, is_trial = 1, "
-            "updated_at = excluded.updated_at",
-            (company_id, user["email"], expires_at, now_ts)
-        )
-        conn.execute(
-            "UPDATE plan_requests SET status = 'done' WHERE company_id = ? "
-            "AND employee_email = ? AND status IN ('pending', 'seen')",
-            (company_id, user["email"])
-        )
-        log_history(conn, company_id,
-                    f"7-day personal Flow trial started by {user['name']} (free, no auto-charge)")
-        return {"scope": "person", "expires_at": expires_at, "days": FLOW_TRIAL_DAYS}
-
-    if seats_used <= FLOW_SELF_SERVE_MAX_SEATS:
-        if user["role"] != "CEO":
-            raise PermissionError("Only the workspace CEO can start the company Flow trial.")
-        if workspace_active:
-            raise ValueError("Flow is already active for this workspace.")
-        if plan.get("trial_used"):
-            raise ValueError("This workspace has already used its free 7-day Flow trial.")
-        final_limit = min(FLOW_SELF_SERVE_MAX_SEATS,
-                          max(51, int(plan.get("seat_limit") or 0), seats_used))
-        conn.execute(
-            "UPDATE workspace_plans SET plan_tier = 'flow', billing_mode = 'company', "
-            "headcount_tier = '51-100', seats = ?, seat_limit = ?, plan_expires_at = ?, "
-            "trial_used = 1, is_trial = 1, updated_at = ? WHERE company_id = ?",
-            (seats_used, final_limit, expires_at, now_ts, company_id)
-        )
-        conn.execute(
-            "UPDATE plan_requests SET status = 'done' WHERE company_id = ? "
-            "AND status IN ('pending', 'seen')", (company_id,)
-        )
-        log_history(conn, company_id,
-                    f"7-day company Flow trial started by CEO {user['name']} (free, no auto-charge)")
-        return {"scope": "company", "expires_at": expires_at, "days": FLOW_TRIAL_DAYS}
-
-    raise ValueError(FLOW_CONTACT_MESSAGE)
-
+    final_limit = min(FLOW_MAX_COMPANY_SIZE,
+                      max(seats_used, int(plan.get("seat_limit") or 0), 1))
+    conn.execute(
+        "UPDATE workspace_plans SET plan_tier = 'flow', billing_mode = 'company', "
+        "headcount_tier = '5+', seats = ?, seat_limit = ?, plan_expires_at = ?, "
+        "trial_used = 1, is_trial = 1, updated_at = ? WHERE company_id = ?",
+        (seats_used, final_limit, expires_at, now_ts, company_id)
+    )
+    conn.execute(
+        "UPDATE plan_requests SET status = 'done' WHERE company_id = ? "
+        "AND status IN ('pending', 'seen')", (company_id,)
+    )
+    log_history(conn, company_id,
+                f"7-day company Flow trial started by CEO {user['name']} (free, no auto-charge)")
+    return {"scope": "company", "expires_at": expires_at, "days": FLOW_TRIAL_DAYS}
 
 def get_workspace_teams(conn, company_id):
     """Teams with their manager and approved members, ready for the JSON API.
@@ -2311,8 +2248,8 @@ def create_flow_checkout(conn, user, billing_mode, headcount_tier, requested_lim
     amount_paise, seats, seat_limit = flow_checkout_amount(
         conn, company_id, billing_mode, headcount_tier, requested_limit
     )
-    # The tier is derived from the billing mode; a client label is never trusted.
-    headcount_tier = "1-50" if billing_mode == "individual" else "51-100"
+    # The plan is always the CEO-paid company plan from 5 users onward.
+    headcount_tier = "5+"
     if amount_paise <= 0:  # cannot happen with the tariff above; refuses free activation
         raise ValueError("Could not calculate a valid Flow amount. Please contact support.")
 
@@ -4770,16 +4707,16 @@ HTML_TEMPLATE = r"""
                     </div>
                     <div class="xmas-flow-prices">
                         <div class="xmas-flow-price">
-                            <span>Up to 50 people</span>
-                            <b><del>₹{{ christmas.per_seat_reference_display }}</del>₹{{ christmas.per_seat_price_display }}<small> / person / month</small></b>
+                            <span>Up to 4 users</span>
+                            <b>Free <small>for everyone</small></b>
                         </div>
                         <div class="xmas-flow-price">
-                            <span>51–100 people</span>
-                            <b><del>₹{{ christmas.company_reference_display }}</del>₹{{ christmas.company_price_display }}<small> / company / month</small></b>
+                            <span>5+ users</span>
+                            <b><del>&#8377;{{ christmas.per_seat_reference_display }}</del>&#8377;{{ christmas.per_seat_price_display }}<small> / person / month · paid by the CEO</small></b>
                         </div>
                     </div>
                 </div>
-                <div class="xmas-note" style="margin:-8px 0 16px;">Struck-through prices are seasonal reference prices, not past charges. Flow is a 30-day plan; checkout uses the New Year price shown.</div>
+                <div class="xmas-note" style="margin:-8px 0 16px;">Up to 4 users get Flow free for everyone. From 5 users the CEO pays ₹150 per user per month. Flow is a 30-day plan.</div>
                 <div class="card flow-hero">
                     <div class="flow-hero-top">
                         <div>
@@ -4816,8 +4753,8 @@ HTML_TEMPLATE = r"""
                 <div id="flowUpgradeCard" class="card hidden">
                     <h3 id="flowUpgradeTitle">Get Flow</h3>
                     <p id="flowUpgradeIntro" style="font-size:0.9em; color:var(--subtext); margin-bottom:0;">
-                        Try Flow free for 7 days (₹0, no card). Then continue for 30 days at the usual price or return to Free.
-                        Up to 50 people: each person pays for their own Flow. 51-100 people: the CEO pays once for everyone.
+                        Up to 4 users: Flow is free for everyone. From 5 users: the CEO pays one plan for everyone —
+                        ₹150 × the number of users per month. You can also try Flow free for 7 days first.
                     </p>
                     <p class="xmas-note">✨ New Year 2027: struck-through prices are seasonal reference prices, not past charges. Flow is a 30-day plan; checkout uses the New Year price.</p>
                     <label style="font-size:0.85em; color:var(--subtext); margin-top:18px; display:block;">Choose a Flow plan</label>
@@ -4843,9 +4780,9 @@ HTML_TEMPLATE = r"""
                 </div>
 
                 <div id="flowEmployeeCard" class="card hidden">
-                    <h3 id="flowEmployeeTitle">Flow for a 51-100 person workspace</h3>
+                    <h3 id="flowEmployeeTitle">Flow for a 5+ person workspace</h3>
                     <p id="flowEmployeeNote" style="font-size:0.9em; color:var(--subtext);">
-                        Your workspace has 51-100 people, so the CEO pays one flat company price and Flow covers everyone.
+                        Your workspace has 5 or more users, so the CEO pays once for everyone at ₹150 × the number of users.
                     </p>
                     <label style="font-size:0.85em; color:var(--subtext);">Optional message</label>
                     <input type="text" id="flowRequestNote" maxlength="300" placeholder="e.g. We need Team Chat for the shift handover">
@@ -5333,7 +5270,7 @@ HTML_TEMPLATE = r"""
         let currentFlow = null;
         let myFlowRequest = null;
         let flowBillingMode = "individual";
-        let flowHeadcountTier = "1-50";
+        let flowHeadcountTier = "5+";
         let pendingFlowCheckout = null;
         let flowRequestedCompanySize = null;
         let cachedTeams = [];
@@ -7367,56 +7304,34 @@ HTML_TEMPLATE = r"""
         function flowPricing() {
             const f = currentFlow || {};
             const usage = Math.max(1, Number(f.seats_used || f.member_count || 1));
+            const perUser = Number(f.price_per_user || f.price_per_seat || 150);
             return {
-                perSeat: Number(f.price_per_seat || 149),
-                companyPrice: Number((f.company_prices || {})["51-100"] || 7999),
+                perUser: perUser,
+                perSeat: perUser,
+                companyPrice: usage * perUser,
+                total: usage * perUser,
                 usage: usage,
                 memberCount: Math.max(1, Number(f.member_count || 1)),
                 seatsUsed: Math.max(0, Number(f.seats_used || 0)),
                 seatLimit: Math.max(1, Number(f.seat_limit || usage)),
-                requiresContact: !!f.requires_contact || usage > 100,
+                freeMax: Number(f.free_max_users || 4),
+                freeCovered: !!f.free_covered,
+                requiresContact: !!f.requires_contact,
                 contactEmail: f.contact_email || "taskofeedback@gmail.com",
-                contactMessage: f.contact_message || "Flow for workspaces with more than 100 people is set up with our team."
+                contactMessage: f.contact_message || "Contact us for a custom Flow plan."
             };
         }
 
-        function christmasPriceHtml(actual, reference, suffix) {
-            const offer = window.TASKO_CHRISTMAS_OFFER || {};
-            const actualText = Number(actual).toLocaleString("en-IN");
-            const referenceText = Number(reference).toLocaleString("en-IN");
-            if (!offer.active) {
-                return `<small>₹${actualText}${suffix}</small>`;
-            }
-            return `<span class="xmas-tier-tag">✨ ${escapeHtml(offer.label || "NEW YEAR 2027")}</span>` +
-                `<span class="xmas-tier-price"><del>₹${referenceText}</del> <b>₹${actualText}</b> <small>${suffix}</small></span>`;
-        }
-
-        function flowSeatRange(pricing) {
-            if (flowBillingMode === "company") {
-                return { min: Math.max(51, pricing.usage), max: 100 };
-            }
-            return { min: Math.max(1, pricing.usage), max: 50 };
-        }
-
-        function flowDefaultSeats(pricing) {
-            const range = flowSeatRange(pricing);
-            const explicit = Number(flowRequestedCompanySize || 0);
-            const base = explicit || (flowBillingMode === "company"
-                ? Math.max(51, Number((currentFlow || {}).seat_limit || 0), pricing.usage)
-                : pricing.usage);
-            return Math.min(range.max, Math.max(range.min, base));
-        }
-
         function flowSeats(pricing) {
-            if (flowBillingMode !== "company") return 1;
-            return Math.min(100, Math.max(51, pricing.usage, Number(pricing.seatLimit || 0)));
+            return pricing.usage;
         }
 
         function applyFlowUI() {
             const active = isFlowActive();
             const flow = currentFlow || {};
             const pricing = flowPricing();
-            const individualBand = pricing.usage <= 50 && !pricing.requiresContact;
+            const freeCovered = !!flow.free_covered;
+            const isCeo = isCEOUser();
 
             document.querySelectorAll("[data-flow-lock]").forEach(el => el.classList.toggle("hidden", active));
             document.querySelectorAll("[data-flow-gate]").forEach(el => el.classList.toggle("hidden", active));
@@ -7427,53 +7342,46 @@ HTML_TEMPLATE = r"""
                 navBadge.textContent = active ? "Active" : "Upgrade";
                 navBadge.classList.toggle("active", active);
             }
-
             const composer = document.getElementById("chatComposer");
             if (composer) composer.classList.toggle("hidden", !active);
             const chatBox = document.getElementById("chatBox");
             if (chatBox && !active) {
-                chatBox.innerHTML = '<i style="color:var(--subtext);">Team chat unlocks with the Flow plan.</i>';
+                chatBox.innerHTML = '<i style="color:var(--subtext);">Team chat unlocks with Flow for teams of 5 or more.</i>';
             }
 
             const badge = document.getElementById("flowStatusBadge");
             const line = document.getElementById("flowStatusLine");
             const reconcileWrap = document.getElementById("flowReconcileWrap");
             if (reconcileWrap) {
-                reconcileWrap.classList.toggle("hidden",
-                    !(!active && (isCEOUser() || individualBand)));
+                reconcileWrap.classList.toggle("hidden", !(!active && isCeo && !freeCovered));
             }
             if (badge) {
                 badge.classList.toggle("active", active);
-                badge.textContent = active ? (flow.is_trial ? "Free trial" : "Flow active")
-                    : (flow.expired ? "Flow expired" : "Free plan");
+                badge.textContent = active
+                    ? (freeCovered ? "Flow free" : (flow.is_trial ? "Free trial" : "Flow active"))
+                    : (flow.expired ? "Flow expired" : (flow.needs_renewal ? "Payment needed" : "Free plan"));
             }
             if (line) {
-                if (active) {
-                    const modeText = flow.is_trial
-                        ? (flow.scope === "company"
-                            ? `free ${flow.trial_days || 7}-day company trial`
-                            : `free ${flow.trial_days || 7}-day personal trial`)
-                        : flow.scope === "person"
-                            ? "personal Flow plan (&#8377;149/month for you)"
-                            : flow.billing_mode === "company"
-                                ? "51-100 company plan (&#8377;7,999/month)"
-                                : `per-user workspace plan (&#8377;149 x ${flow.seats} ${flow.seats === 1 ? "person" : "people"})`;
+                if (freeCovered) {
+                    line.innerHTML = `Flow is <b>free for everyone</b> because your workspace has <b>${pricing.usage}</b> ${pricing.usage === 1 ? "user" : "users"} (free up to ${pricing.freeMax}). All three Flow tools are unlocked.`;
+                } else if (active) {
+                    let modeText;
+                    if (flow.scope === "person") modeText = "personal Flow plan";
+                    else if (flow.is_trial) modeText = `free ${flow.trial_days || 7}-day company trial`;
+                    else modeText = `company plan (&#8377;${pricing.perUser} &#215; ${pricing.usage} users = &#8377;${pricing.total.toLocaleString("en-IN")}/month)`;
                     line.innerHTML = `Flow is active on the <b>${modeText}</b>` +
                         (flow.plan_expires_at_display
                             ? ` - renews or expires on <b>${escapeHtml(flow.plan_expires_at_display)}</b>.`
                             : ".");
                     if (flow.is_trial) {
-                        line.innerHTML += ` After the trial you return to Free unless you choose a paid 30-day plan. No auto-charge.`;
+                        line.innerHTML += ` After the trial you return to Free unless you choose the paid 30-day plan. No auto-charge.`;
                     }
+                } else if (flow.needs_renewal) {
+                    line.innerHTML = `Your workspace now has <b>${pricing.usage} users</b>, but your Flow plan covers <b>${flow.covered_seats}</b>. Pay <b>&#8377;${pricing.total.toLocaleString("en-IN")}/month</b> to restore Flow for everyone.`;
                 } else if (flow.expired) {
-                    line.innerHTML = flow.is_trial
-                        ? `Your free Flow trial ended on <b>${escapeHtml(flow.plan_expires_at_display || "an earlier date")}</b>. Continue for 30 days at the usual price, or stay on Free.`
-                        : `Your Flow plan expired on <b>${escapeHtml(flow.plan_expires_at_display || "an earlier date")}</b>. Renew below to unlock the tools again.`;
+                    line.innerHTML = `Your Flow plan ended on <b>${escapeHtml(flow.plan_expires_at_display || "an earlier date")}</b>. Tasks, AI proofs and approvals still work normally; Flow tools are locked.`;
                 } else {
-                    line.innerHTML = "You are on the <b>Free</b> plan. Tasks, AI proofs and approvals work normally; the three Flow tools are locked.";
-                }
-                if (flow.requires_contact) {
-                    line.innerHTML += ` <span style="color:#fbbf24;">Your workspace has more than 100 people - contact us for a custom Flow plan.</span>`;
+                    line.innerHTML = `Your workspace has <b>${pricing.usage} users</b>. Flow for everyone costs <b>&#8377;${pricing.total.toLocaleString("en-IN")}/month</b> (${pricing.usage} users &#215; &#8377;${pricing.perUser}), paid by the CEO.`;
                 }
                 const seats = Number(flow.seat_limit || 0);
                 const used = Number(flow.seats_used || 0);
@@ -7497,34 +7405,32 @@ HTML_TEMPLATE = r"""
             const upgradeCard = document.getElementById("flowUpgradeCard");
             const employeeCard = document.getElementById("flowEmployeeCard");
             const requestsCard = document.getElementById("flowRequestsCard");
-            if (upgradeCard) upgradeCard.classList.toggle("hidden", !(isCEOUser() || individualBand));
-            if (employeeCard) employeeCard.classList.toggle("hidden", isCEOUser() || individualBand || active);
-            if (requestsCard) requestsCard.classList.toggle("hidden", !isCEOUser());
+            if (upgradeCard) upgradeCard.classList.toggle("hidden", !(isCeo && !freeCovered));
+            if (employeeCard) employeeCard.classList.toggle("hidden", isCeo || freeCovered || active);
+            if (requestsCard) requestsCard.classList.toggle("hidden", !(isCeo && !freeCovered));
             const empTitle = document.getElementById("flowEmployeeTitle");
             const empNote = document.getElementById("flowEmployeeNote");
-            if (empTitle && empNote && (pricing.requiresContact || pricing.usage > 100)) {
-                empTitle.textContent = "Flow for 100+ people";
-                empNote.textContent = "Your workspace has more than 100 people. Contact " + pricing.contactEmail
-                    + " for a custom Flow plan.";
+            if (empTitle && empNote && !freeCovered) {
+                empTitle.textContent = flow.needs_renewal ? "Flow needs renewal" : "Flow for a 5+ person workspace";
+                empNote.textContent = `Your workspace has ${pricing.usage} users. The CEO pays once for everyone: ${pricing.usage} users x ₹${pricing.perUser} = ₹${pricing.total.toLocaleString("en-IN")}/month.`;
             }
 
             const requestPending = !!(myFlowRequest && (myFlowRequest.status === "pending" || myFlowRequest.status === "seen"));
             const statusBox = document.getElementById("flowRequestStatus");
             if (statusBox) {
-                statusBox.classList.toggle("hidden", !requestPending);
-                if (requestPending) {
+                statusBox.classList.toggle("hidden", !requestPending || freeCovered);
+                if (requestPending && !freeCovered) {
                     statusBox.textContent = myFlowRequest.status === "seen"
                         ? "Your CEO has seen your request."
-                        : "Request sent. Waiting for your CEO to upgrade the workspace.";
+                        : "Request sent. Your CEO can enable Flow for everyone.";
                 }
             }
             const requestBtn = document.getElementById("flowRequestBtn");
             if (requestBtn) {
-                requestBtn.classList.toggle("hidden", pricing.requiresContact || pricing.usage > 100);
+                requestBtn.classList.toggle("hidden", freeCovered || active);
                 requestBtn.disabled = requestPending;
-                requestBtn.textContent = requestPending ? "Request sent" : "Request CEO to pay for Flow";
+                requestBtn.textContent = requestPending ? "Request sent" : "Ask CEO to enable Flow for everyone";
             }
-
             renderFlowPricing();
         }
 
@@ -7533,55 +7439,6 @@ HTML_TEMPLATE = r"""
             if (!grid) return;
             const flow = currentFlow || {};
             const pricing = flowPricing();
-            const overLimit = pricing.requiresContact || pricing.usage > 100;
-            const showIndividual = !overLimit && pricing.usage <= 50;
-            const showCompany = !overLimit && pricing.usage > 50 && pricing.usage <= 100;
-
-            if (overLimit) {
-                flowBillingMode = "contact";
-                flowHeadcountTier = "100+";
-            } else if (flowBillingMode === "contact") {
-                flowBillingMode = showIndividual ? "individual" : "company";
-            }
-            if (!showIndividual && flowBillingMode === "individual") {
-                flowBillingMode = "company";
-                flowHeadcountTier = "51-100";
-            }
-            const contactSelected = overLimit;
-            const upgradeTitle = document.getElementById("flowUpgradeTitle");
-            if (upgradeTitle) {
-                upgradeTitle.textContent = flowBillingMode === "company"
-                    ? "Get Flow for the whole company"
-                    : (flowBillingMode === "individual" ? "Get Flow for yourself" : "Flow for your workspace");
-            }
-
-            const xmas = window.TASKO_CHRISTMAS_OFFER || {};
-            const tiers = [];
-            if (showIndividual) {
-                tiers.push({
-                    mode: "individual", title: "For you · 1-50 people",
-                    priceHtml: christmasPriceHtml(pricing.perSeat, Number(xmas.per_seat_reference || 199), "/person/month"),
-                    sub: "Each person pays for their own Flow",
-                    disabled: false
-                });
-            }
-            if (showCompany) {
-                tiers.push({
-                    mode: "company", title: "Whole company · 51-100 people",
-                    priceHtml: christmasPriceHtml(pricing.companyPrice, Number(xmas.company_reference || 8599), "/company/month"),
-                    sub: "Paid once by the CEO — Flow for everyone",
-                    disabled: false
-                });
-            }
-            grid.innerHTML = tiers.map(t => `
-                <button type="button" class="flow-tier ${t.mode === flowBillingMode ? "selected" : ""} ${t.disabled ? "disabled" : ""}"
-                    ${t.disabled ? "disabled" : ""} onclick="selectFlowPlan('${t.mode}')">
-                    <b>${t.title}${t.disabled ? " &#128274;" : ""}</b>
-                    ${t.priceHtml}
-                    <div style="font-size:0.72em; color:var(--subtext); margin-top:4px; line-height:1.35;">${t.sub}</div>
-                </button>`).join("");
-
-            const seatWrap = document.getElementById("flowSeatWrap");
             const summary = document.getElementById("flowSummary");
             const checkoutBtn = document.getElementById("flowCheckoutBtn");
             const contactBox = document.getElementById("flowContactBox");
@@ -7589,10 +7446,14 @@ HTML_TEMPLATE = r"""
             const trialWrap = document.getElementById("flowTrialWrap");
             const trialBtn = document.getElementById("flowTrialBtn");
             const trialNote = document.getElementById("flowTrialNote");
+            flowBillingMode = "company";
+            flowHeadcountTier = "5+";
 
+            const upgradeTitle = document.getElementById("flowUpgradeTitle");
+            if (upgradeTitle) upgradeTitle.textContent = "Get Flow for your whole team";
+            const contactSelected = pricing.requiresContact;
             if (contactSelected) {
                 grid.innerHTML = "";
-                if (seatWrap) seatWrap.classList.add("hidden");
                 if (summary) summary.classList.add("hidden");
                 if (checkoutBtn) checkoutBtn.classList.add("hidden");
                 if (envNote) envNote.classList.add("hidden");
@@ -7600,46 +7461,38 @@ HTML_TEMPLATE = r"""
                 if (contactBox) {
                     contactBox.classList.remove("hidden");
                     const email = escapeHtml(pricing.contactEmail);
-                    contactBox.innerHTML = `<a class="contact-cta" href="mailto:${email}">` +
-                        `Do you have over 100 employees in your workspace? Contact us at ${email}.</a>`;
+                    contactBox.innerHTML = `<a class="contact-cta" href="mailto:${email}">Contact us at ${email} for a custom Flow plan.</a>`;
                 }
                 return;
             }
-
-            if (seatWrap) seatWrap.classList.add("hidden");
+            if (contactBox) contactBox.classList.add("hidden");
             if (summary) summary.classList.remove("hidden");
             if (checkoutBtn) checkoutBtn.classList.remove("hidden");
-            if (contactBox) contactBox.classList.add("hidden");
             if (envNote) envNote.classList.remove("hidden");
 
-            const seats = flowSeats(pricing);
-            flowRequestedCompanySize = seats;
-            const hint = document.getElementById("flowSeatHint");
-            if (hint) hint.textContent = "";
-
-            const amount = flowBillingMode === "company" ? pricing.companyPrice : pricing.perSeat;
-            const activeOffer = window.TASKO_CHRISTMAS_OFFER || {};
-            const referenceAmount = flowBillingMode === "company"
-                ? Number(activeOffer.company_reference || 8599)
-                : Number(activeOffer.per_seat_reference || 199);
-            const showReference = !!activeOffer.active && referenceAmount > Number(amount);
+            const amount = pricing.total;
+            grid.innerHTML = `<button type="button" class="flow-tier selected" onclick="selectFlowPlan('company')">
+                <b>Whole team · 5+ users</b>
+                <span class="xmas-tier-price"><b>&#8377;${pricing.perUser}</b> <small>/ person / month</small></span>
+                <div style="font-size:0.72em; color:var(--subtext); margin-top:4px; line-height:1.35;">Paid once by the CEO · Flow for everyone · 5 users = &#8377;750, 6 users = &#8377;900</div>
+            </button>`;
+            flowRequestedCompanySize = pricing.usage;
             if (summary) {
                 summary.innerHTML = `
                     <div>
-                        <div style="font-size:0.75em; text-transform:uppercase; letter-spacing:0.06em; color:var(--subtext);">Monthly total${activeOffer.active ? " · New Year 2027" : ""}</div>
-                        <div class="flow-amount">${showReference ? `<del>₹${Number(referenceAmount).toLocaleString("en-IN")}</del>` : ""}₹${Number(amount).toLocaleString("en-IN")}<span style="font-size:0.45em; color:var(--subtext); font-weight:500;"> / month</span></div>
+                        <div style="font-size:0.75em; text-transform:uppercase; letter-spacing:0.06em; color:var(--subtext);">Monthly total</div>
+                        <div class="flow-amount">&#8377;${Number(amount).toLocaleString("en-IN")}<span style="font-size:0.45em; color:var(--subtext); font-weight:500;"> / month</span></div>
                     </div>
                     <div style="font-size:0.85em; color:var(--subtext); max-width:340px;">
-                        ${flowBillingMode === "company"
-                            ? `One flat price paid by the CEO — Flow for all 51-100 people.`
-                            : `Just for you. Each person pays for their own Flow.`}
+                        ${pricing.usage} ${pricing.usage === 1 ? "user" : "users"} × &#8377;${pricing.perUser}. Paid once by the CEO for the whole team.
                     </div>`;
             }
             if (checkoutBtn) {
-                checkoutBtn.textContent = flowBillingMode === "company"
-                    ? (flow.is_trial ? "Continue company Flow for 30 days" : (isFlowActive() ? "Renew company Flow for 30 days" : "Get Flow for the whole company"))
-                    : (flow.is_trial ? "Continue your Flow for 30 days" : (isFlowActive() ? "Renew your Flow for 30 days" : "Get Flow for yourself"));
-                // Never invite a payment that the server will refuse (missing PayU config).
+                checkoutBtn.textContent = flow.is_trial
+                    ? "Continue Flow for 30 days — ₹" + Number(amount).toLocaleString("en-IN") + "/month"
+                    : (flow.workspace_active
+                        ? "Renew Flow for 30 days — ₹" + Number(amount).toLocaleString("en-IN") + "/month"
+                        : "Get Flow for everyone — ₹" + Number(amount).toLocaleString("en-IN") + "/month");
                 checkoutBtn.disabled = flow.payment_ready === false;
             }
             const trialAvailable = !!flow.trial_available;
@@ -7647,66 +7500,29 @@ HTML_TEMPLATE = r"""
             if (trialBtn) {
                 trialBtn.classList.toggle("hidden", !trialAvailable);
                 trialBtn.disabled = !trialAvailable;
-                trialBtn.textContent = flowBillingMode === "company"
-                    ? "Start 7-day free company trial — ₹0"
-                    : "Start my 7-day free trial — ₹0";
+                trialBtn.textContent = "Start 7-day free company trial — ₹0";
             }
             if (trialNote && trialAvailable) {
-                trialNote.textContent = flowBillingMode === "company"
-                    ? `Try Flow for your whole company free for ${flow.trial_days || 7} days. No card needed. After the trial, pay ₹7,999/month for 30 days or return to Free.`
-                    : `Try Flow for yourself free for ${flow.trial_days || 7} days. No card needed. After the trial, pay ₹149/month for 30 days or return to Free.`;
+                trialNote.textContent = `Try Flow for your whole team free for ${flow.trial_days || 7} days. No card needed. After the trial, pay ₹${Number(amount).toLocaleString("en-IN")}/month for 30 days or return to Free.`;
             }
             if (envNote) {
-                if (flow.payment_ready === false) {
-                    envNote.textContent = "Payments are not configured on this deployment yet. Please try again later.";
-                } else if (flow.payu_env === "test") {
-                    envNote.textContent = "PayU test mode: use PayU's sandbox test payment details. No real money is charged.";
-                } else {
-                    envNote.textContent = "Secure checkout by PayU. You will be redirected to PayU's payment page.";
-                }
+                if (flow.payment_ready === false) envNote.textContent = "Payments are not configured on this deployment yet. Please try again later.";
+                else if (flow.payu_env === "test") envNote.textContent = "PayU test mode: use PayU's sandbox test payment details. No real money is charged.";
+                else envNote.textContent = "Secure checkout by PayU. You will be redirected to PayU's payment page.";
             }
         }
 
         window.selectFlowPlan = function(mode) {
-            const pricing = flowPricing();
-            const overLimit = pricing.requiresContact || pricing.usage > 100;
-            const canCompany = !overLimit && pricing.usage > 50 && pricing.usage <= 100;
-            if (mode === "contact") {
-                if (!overLimit) return;
-                flowBillingMode = "contact";
-                flowHeadcountTier = "100+";
-                renderFlowPricing();
-                return;
-            }
-            if (mode === "company") {
-                if (!canCompany) return;
-                flowBillingMode = "company";
-                flowHeadcountTier = "51-100";
-                flowRequestedCompanySize = Math.max(51, pricing.usage, Number((currentFlow || {}).seat_limit || 0));
-            } else {
-                if (pricing.usage > 50) return;
-                flowBillingMode = "individual";
-                flowHeadcountTier = "1-50";
-                flowRequestedCompanySize = null;
-            }
+            flowBillingMode = "company";
+            flowHeadcountTier = "5+";
             renderFlowPricing();
         };
 
-        window.onFlowSeatInput = function(clampInput) {
-            const pricing = flowPricing();
-            if (pricing.requiresContact || flowBillingMode !== "company") return;
-            const range = flowSeatRange(pricing);
-            const input = document.getElementById("flowSeatCount");
-            if (!input) return;
-            const value = Math.min(range.max, Math.max(range.min, Number(input.value) || range.min));
-            flowRequestedCompanySize = value;
-            if (clampInput) input.value = value;
-            renderFlowPricing(true);
-        };
+        window.onFlowSeatInput = function(clampInput) {};
 
         window.selectFlowMode = window.selectFlowPlan;
         window.selectFlowTier = function(tier) {
-            window.selectFlowPlan(String(tier || "") === "51-100" ? "company" : "individual");
+            window.selectFlowPlan("company");
         };
 
         window.openFlowSection = function() {
@@ -7862,7 +7678,7 @@ HTML_TEMPLATE = r"""
         window.startFlowCheckout = async function() {
             flowDiagLine("startFlowCheckout() billing=" + flowBillingMode + " tier=" + flowHeadcountTier);
             if (flowBillingMode === "company" && !isCEOUser()) {
-                showToast("Only the workspace CEO can pay for the 51-100 person company plan.", "error");
+                showToast("Only the workspace CEO can pay for the company Flow plan.", "error");
                 flowDiagLine("stopped: company plan is CEO-only");
                 return;
             }
@@ -10369,9 +10185,9 @@ LANDING_FAQ = [
     },
     {
         "question": "Is Tasko free to use?",
-        "answer": "Yes. You can create a free workspace. Optional Tasko Flow plans add more capacity and advanced "
-                  "features. Flow also has a once-per-payer 7-day free trial for ₹0 with no card required; "
-                  "after the trial, continue for 30 days at the usual price or return to the free plan.",
+        "answer": "Yes. A workspace with up to 4 users gets every Flow feature free. From 5 users, the CEO pays "
+                  "₹150 per user per month (5 users = ₹750/month, 6 = ₹900/month). A one-time 7-day free Flow "
+                  "trial is available for 5+ user teams; after the trial, continue for 30 days or return to Free.",
     },
     {
         "question": "Does Tasko work on Windows, Android, iPhone and Mac?",
@@ -10835,16 +10651,14 @@ def terms_page():
                 "Flow is sold as a 30-day period and must be renewed manually. Tasko does not store card details "
                 "or charge you automatically. Prices are in Indian rupees (INR) and are shown on the Flow page "
                 "before you pay.",
-                "A new payer can activate one 7-day free Flow trial for &#8377;0. The trial needs no card or "
-                "payment method, does not auto-renew, and returns the workspace or person to Free after 7 days.",
-                "For workspaces with 1-50 people, Flow is a personal subscription: each person pays "
-                "&#8377;149 per month for their own Flow access. For workspaces with 51-100 people, "
-                "whole-company billing is &#8377;7,999 per month, paid once by the CEO, and Flow covers "
-                "everyone in that workspace. Workspaces with more than 100 people are set up with our team.",
-                "Personal Flow subscriptions do not buy workspace seats and do not change the workspace "
-                "people limit, which the CEO sets separately in Settings. A whole-company Flow plan "
-                "covers a workspace with 51-100 people; if the workspace no longer qualifies, the "
-                "company plan and people limit are handled under the plan terms shown at checkout.",
+                "Workspaces with up to 4 users get every Flow feature free. From 5 users onward, Flow is "
+                "billed once to the CEO for the whole team at &#8377;150 per user per month: 5 users cost "
+                "&#8377;750 per month, 6 users cost &#8377;900 per month, and so on using the current user count.",
+                "A team with 5 or more users can activate one 7-day free Flow trial for &#8377;0. The trial "
+                "needs no card or payment method, does not auto-renew, and Flow-only tools lock after 7 days.",
+                "The CEO pays for everyone. The workspace people limit is set separately by the CEO in "
+                "Settings. If the workspace grows beyond the number of users covered by the paid Flow plan, "
+                "Flow tools lock until the CEO pays for the new user count.",
                 "Payments are processed by PayU India. By paying you also agree to PayU's terms. Tasko activates "
                 "Flow only after PayU confirms a successful payment of the amount calculated on our server. "
                 "Manually granted Flow periods are promotional or administrative grants and do not create a "
@@ -10855,9 +10669,9 @@ def terms_page():
                 "expires, the workspace returns to the free plan and Flow-only tools are locked; workspace data "
                 "is kept.",
                 "A paid plan bought during a free trial adds 30 days after the trial's end date.",
-                "For 1-50 person workspaces, each personal Flow subscription lasts 30 days and covers only "
-                "the person who bought it. For 51-100 person workspaces, the CEO's 30-day company plan "
-                "covers everyone in that workspace for its active period.",
+                "A paid Flow plan lasts 30 days and covers the number of users paid for. Adding users "
+                "beyond that number locks Flow tools until the CEO pays for the new total. When Flow "
+                "expires, the workspace keeps its data and Flow-only tools are locked.",
                 "Refunds and cancellations are handled under our Refunds & Cancellations policy.",
             ]),
             ("7. Third-party services", [
@@ -11018,13 +10832,13 @@ def refund_page():
                 "Flow is a digital subscription that is activated immediately after PayU confirms your payment.",
         [
             ("1. Before you pay", [
-                "A new payer can use one 7-day free Flow trial for &#8377;0 with no payment method. Because "
-                "the trial costs nothing and never auto-renews, there is no trial charge to cancel or refund.",
+                "A team with 5 or more users can use one 7-day free Flow trial for &#8377;0 with no payment "
+                "method. Because the trial costs nothing and never auto-renews, there is no trial charge to cancel or refund.",
                 "The Flow page shows the exact monthly amount (in INR) before you are sent to PayU. "
                 "Flow does not renew automatically, so there is no recurring charge to cancel.",
-                "For a 1-50 person workspace, each person pays &#8377;149 for their own 30-day Flow "
-                "subscription. For a 51-100 person workspace, the CEO pays &#8377;7,999 once for the "
-                "whole-company plan. Flow does not change the workspace people limit.",
+                "Up to 4 users get every Flow feature free. From 5 users, the CEO pays &#8377;150 per user "
+                "for a 30-day plan: 5 users = &#8377;750, 6 users = &#8377;900, and so on. Flow does not "
+                "change the separate workspace people limit.",
             ]),
             ("2. Cancelling a payment", [
                 "If you close the PayU page or the payment fails, no Flow plan is activated. A checkout that is "
@@ -14870,7 +14684,7 @@ def reconcile_flow_payment():
 @app.route("/api/flow/checkout", methods=["POST"])
 @require_auth
 def start_flow_checkout():
-    """Start a personal Flow checkout, or a CEO-only company checkout for 51-100 people."""
+    """Start the CEO-only company Flow checkout for a 5+ user workspace."""
     user = request.current_user
     if user["status"] != "Approved":
         return jsonify({"error": "Account pending approval."}), 403
