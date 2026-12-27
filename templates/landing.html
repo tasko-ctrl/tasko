@@ -1380,7 +1380,7 @@
                     <p>Native Tauri desktop window, secure session and desktop notifications.</p>
                     <div class="download-meta">Version {{ windows_download.version }} · {{ windows_download.architecture }} · {{ '%.2f'|format(windows_download.size_bytes / 1048576) }} MB<br>{{ windows_download.requirements }}</div>
                     <a class="download-button" href="/downloads/windows" download>Download for Windows</a>
-                    <span class="download-fineprint">Unsigned build — Windows SmartScreen may ask you to confirm.</span>
+                    <span class="download-fineprint">Because Tasko is a new desktop app, Windows may show an 'Unknown publisher' SmartScreen prompt. Click More info → Run anyway to install.</span>
                     <div class="download-checksum">
                         <span>SHA-256</span>
                         <code>{{ windows_download.sha256 }}</code>

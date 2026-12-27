@@ -212,6 +212,8 @@ def test_landing_and_app_pages(client):
     assert landing.count('data-panel=') == 4
     assert 'href="/downloads/windows"' in landing
     assert "Download for Windows" in landing
+    assert "Because Tasko is a new desktop app, Windows may show an 'Unknown publisher' SmartScreen prompt." in landing
+    assert "Click More info" in landing
     assert "Version 0.1.0 · x64 · 2.01 MB" in landing
     installer = client.get("/downloads/windows")
     assert installer.status_code == 200
