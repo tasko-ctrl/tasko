@@ -4318,6 +4318,10 @@ HTML_TEMPLATE = r"""
                         <option value="High">High Priority</option>
                     </select>
                     
+                    <label style="display:flex; align-items:center; gap:8px; font-size:0.85em; color:var(--subtext); margin:4px 0 12px; cursor:pointer;">
+                        <input type="checkbox" id="taskAiVerification" checked style="width:auto; margin:0; accent-color:var(--accent);">
+                        Ask AI to check the proof photo
+                    </label>
                     <button type="button" id="createTaskBtn" onclick="createTask()" style="margin-top:12px;">Assign Task to Team Member</button>
                 </div>
                 <div class="card">
@@ -8518,7 +8522,8 @@ HTML_TEMPLATE = r"""
                     assigned_to: picked.startsWith("team:") ? "" : picked,
                     team_id: picked.startsWith("team:") ? parseInt(picked.slice(5), 10) : null,
                     deadline: document.getElementById("taskDeadline").value,
-                    priority: document.getElementById("taskPriority").value
+                    priority: document.getElementById("taskPriority").value,
+                    ai_verification: document.getElementById("taskAiVerification").checked
                 };
                 if (!data.title || (!data.assigned_to && !data.team_id)) {
                     showToast("Please fill out task title and select an employee or team.", "error");
@@ -8964,31 +8969,31 @@ HTML_TEMPLATE = r"""
         }
 
         function taskVerificationHtml(t) {
-            if (t.assigned_to !== currentUser.name || t.status === "Completed") return "";
+            if (t.status === "Completed") return "";
             const workflowLocked = !!t.workflow_id;
             const aiOn = workflowLocked || t.ai_verification !== 0;
+            const isMine = t.assigned_to === currentUser.name;
+            const isAssigner = hasPerm("assign_tasks") && (t.created_by || "") === currentUser.name;
+            if (!isMine && !isAssigner) return "";
             const checked = aiOn ? "checked" : "";
             const disabled = workflowLocked ? "disabled" : "";
-            const toggle = `
+            let inner = "";
+            if (isAssigner) inner += `
                 <label style="display:flex; align-items:center; gap:8px; font-size:0.82em; color:var(--subtext); margin:0 0 12px; cursor:${workflowLocked ? "not-allowed" : "pointer"};">
                     <input type="checkbox" id="aiToggle_${t.id}" ${checked} ${disabled} onchange="window.toggleTaskAI(${t.id}, this.checked)" style="width:auto; margin:0; accent-color:var(--accent);">
                     AI verification ${workflowLocked ? "(required for this workflow step)" : ""}
                 </label>`;
-            if (!aiOn) {
-                return `
-                    <div style="margin-top: 16px; border-top: 1px solid var(--border-color); padding-top: 16px;">
-                        ${toggle}
-                        <p style="font-size:0.82em; color:var(--subtext); margin:0 0 10px;">AI verification is off. You can mark this task complete without uploading proof.</p>
-                        <button type="button" id="completeManualBtn_${t.id}" onclick="window.completeTaskWithoutAI(${t.id})" style="background:var(--accent); padding:10px 16px; font-size:0.9em; width:auto;">Mark complete without AI</button>
-                    </div>`;
-            }
-            return `
-                <div style="margin-top: 16px; border-top: 1px solid var(--border-color); padding-top: 16px;">
-                    ${toggle}
+            if (isMine && !aiOn) {
+                inner += `
+                    <p style="font-size:0.82em; color:var(--subtext); margin:0 0 10px;">AI verification is off. You can mark this task complete without uploading proof.</p>
+                    <button type="button" id="completeManualBtn_${t.id}" onclick="window.completeTaskWithoutAI(${t.id})" style="background:var(--accent); padding:10px 16px; font-size:0.9em; width:auto;">Mark complete without AI</button>`;
+            } else if (isMine) {
+                inner += `
                     <label style="font-size:0.85em; display:block; margin-bottom:8px; color:var(--subtext);">Upload Proof Image for AI Verification:</label>
                     <input type="file" id="proofFile_${t.id}" accept="image/jpeg,image/png,image/webp" style="margin-bottom:10px; padding:8px;" onchange="window.handleFileSelect(${t.id}, this)">
-                    <button type="button" id="submitProofBtn_${t.id}" onclick="window.submitProof(${t.id})" style="background:#059669; padding:10px 16px; font-size:0.9em; width:auto;">Submit Proof</button>
-                </div>`;
+                    <button type="button" id="submitProofBtn_${t.id}" onclick="window.submitProof(${t.id})" style="background:#059669; padding:10px 16px; font-size:0.9em; width:auto;">Submit Proof</button>`;
+            }
+            return `<div style="margin-top: 16px; border-top: 1px solid var(--border-color); padding-top: 16px;">${inner}</div>`;
         }
 
         window.toggleTaskAI = async function(taskId, enabled) {
@@ -12346,6 +12351,7 @@ def add_task():
     team_id = parse_int(data.get("team_id"))
     deadline = clean_text(data.get("deadline"), 40)
     priority = data.get("priority", "Medium")
+    ai_verification = 1 if data.get("ai_verification", True) else 0
     company_id = str(user["company_id"])
 
     if not title:
@@ -12372,9 +12378,9 @@ def add_task():
                 return jsonify({"error": "That team has no approved members yet."}), 400
             for member in members:
                 conn.execute(
-                    "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, created_at, created_by, company_id) "
-                    "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?)",
-                    (title, description, member["name"], deadline, priority, created_at, user["name"], company_id)
+                    "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, created_at, created_by, company_id, ai_verification) "
+                    "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?, ?)",
+                    (title, description, member["name"], deadline, priority, created_at, user["name"], company_id, ai_verification)
                 )
                 _notify_user(
                     conn, company_id, member["email"], f"New operation: {title}",
@@ -12393,9 +12399,9 @@ def add_task():
         if not assignee_exists(conn, company_id, assigned_to):
             return jsonify({"error": "That employee is not in your workspace."}), 400
         conn.execute(
-            "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, created_at, created_by, company_id) "
-            "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?)",
-            (title, description, assigned_to, deadline, priority, created_at, user["name"], company_id)
+            "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, created_at, created_by, company_id, ai_verification) "
+            "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?, ?)",
+            (title, description, assigned_to, deadline, priority, created_at, user["name"], company_id, ai_verification)
         )
         assignee = conn.execute(
             "SELECT email FROM users WHERE name = ? AND company_id = ? AND status = 'Approved'",
@@ -12653,8 +12659,8 @@ def set_task_ai_verification():
                             (task_id, company_id)).fetchone()
         if not task:
             return jsonify({"error": "Task not found."}), 404
-        if task["assigned_to"] != user["name"]:
-            return jsonify({"error": "Only the assignee can change AI verification for this task."}), 403
+        if not has_permission(user, "assign_tasks") or task["created_by"] != user["name"]:
+            return jsonify({"error": "Only the person who assigned this task can change AI verification."}), 403
         if task["status"] == "Completed":
             return jsonify({"error": "Completed tasks cannot change verification mode."}), 400
         if task["workflow_id"] and not enabled:

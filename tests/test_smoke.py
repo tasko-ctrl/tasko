@@ -1234,32 +1234,50 @@ def _employee_task(client, suffix):
     return employee, tasks[0]["id"], image
 
 
-def test_assignee_can_disable_ai_and_complete_manually(client):
-    employee, task_id, image = _employee_task(client, "AIOFF")
+def test_assigner_controls_ai_verification(client):
+    ceo = signup(client, "AI Assigner", "aiassigner@aitoggle.test", company_name="AI Toggle Co")
+    company_id = str(ceo["user"]["company_id"])
+    employee = signup(client, "AI Worker", "aiworker@aitoggle.test", role="Employee",
+                      company_id=company_id)
+    assert client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": "aiworker@aitoggle.test", "stance": "Ops", "permissions": []}).status_code == 200
+    created = client.post("/api/tasks", headers=auth(ceo["token"]), json={
+        "title": "AI toggle task", "description": "Photo of the clean desk",
+        "assigned_to": "AI Worker", "priority": "High", "ai_verification": True})
+    assert created.status_code == 200
     tasks = client.get("/api/data", headers=auth(employee["token"])).get_json()["tasks"]
+    task_id = tasks[0]["id"]
     assert tasks[0]["ai_verification"] == 1
+    no_ai = client.post("/api/tasks", headers=auth(ceo["token"]), json={
+        "title": "Manual-only task", "description": "No AI at assignment time",
+        "assigned_to": "AI Worker", "priority": "Medium", "ai_verification": False})
+    assert no_ai.status_code == 200
+    all_tasks = client.get("/api/data", headers=auth(employee["token"])).get_json()["tasks"]
+    manual_task = next(t for t in all_tasks if t["title"] == "Manual-only task")
+    assert manual_task["ai_verification"] == 0
+
+    # The assignee cannot change the assigner's verification choice.
+    denied = client.post("/api/tasks/ai-verification", headers=auth(employee["token"]), json={
+        "task_id": task_id, "enabled": False})
+    assert denied.status_code == 403
 
     # Sequential workflow steps must keep AI verification enabled.
     with Tasko.get_db() as conn:
         conn.execute("UPDATE tasks SET workflow_id = 999 WHERE id = ?", (task_id,))
-    blocked = client.post("/api/tasks/ai-verification", headers=auth(employee["token"]), json={
+    blocked = client.post("/api/tasks/ai-verification", headers=auth(ceo["token"]), json={
         "task_id": task_id, "enabled": False})
     assert blocked.status_code == 409
     with Tasko.get_db() as conn:
         conn.execute("UPDATE tasks SET workflow_id = NULL WHERE id = ?", (task_id,))
 
-    disabled = client.post("/api/tasks/ai-verification", headers=auth(employee["token"]), json={
+    disabled = client.post("/api/tasks/ai-verification", headers=auth(ceo["token"]), json={
         "task_id": task_id, "enabled": False})
     assert disabled.status_code == 200
-    proof = client.post("/api/tasks/verify-proof", headers=auth(employee["token"]), json={
-        "task_id": task_id, "image": image})
-    assert proof.status_code == 400
-    assert "turned off" in proof.get_json()["error"]
-
     completed = client.post("/api/tasks/complete-manually", headers=auth(employee["token"]),
                             json={"task_id": task_id})
     assert completed.status_code == 200
-    task = client.get("/api/data", headers=auth(employee["token"])).get_json()["tasks"][0]
+    task = next(t for t in client.get("/api/data", headers=auth(employee["token"])).get_json()["tasks"]
+                if t["id"] == task_id)
     assert task["status"] == "Completed"
     assert "without AI verification" in task["ai_comment"]
 
