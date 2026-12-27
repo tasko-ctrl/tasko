@@ -212,15 +212,15 @@ def test_landing_and_app_pages(client):
     assert landing.count('data-panel=') == 4
     assert 'href="/downloads/windows"' in landing
     assert "Download for Windows" in landing
-    assert "Version 0.1.0 · x64 · 1.80 MB" in landing
+    assert "Version 0.1.0 · x64 · 2.01 MB" in landing
     installer = client.get("/downloads/windows")
     assert installer.status_code == 200
     assert installer.mimetype == "application/vnd.microsoft.portable-executable"
     assert "attachment" in installer.headers.get("Content-Disposition", "")
     assert "Tasko-Workspace-0.1.0-x64-setup.exe" in installer.headers.get("Content-Disposition", "")
-    assert len(installer.data) == 1888612
+    assert len(installer.data) == 2107324
     assert hashlib.sha256(installer.data).hexdigest() == (
-        "07585e8d5da654be5fdb1328f65487c9472f18a5c93a3f33c473e9e9299d15c7")
+        "a3c28f596d8c51c9c8feb87f2cd88c5fed50586dfd2aa2c3942157389eb1c5ea")
     assert 'href="/static/downloads/Tasko-Workspace-android-universal.apk"' in landing
     assert "34.98 MB" in landing
     assert "Signed with v2/v3 APK Signature Scheme" in landing
@@ -976,6 +976,27 @@ def test_tenant_isolation_and_login_rules(client):
         "company_id": str(first["user"]["company_id"]),
     })
     assert right_workspace.status_code == 200
+
+
+def test_ceo_login_without_workspace_id_and_employee_workspace_step(client):
+    ceo = signup(client, "NoId Boss", "noidboss@login.test", company_name="No ID Workspace")
+    ceo_login = client.post("/api/login", json={
+        "email": "noidboss@login.test", "password": "correct-horse-battery",
+    })
+    assert ceo_login.status_code == 200
+    assert ceo_login.get_json()["user"]["role"] == "CEO"
+
+    company_id = str(ceo["user"]["company_id"])
+    signup(client, "Needs ID", "needsid@login.test", role="Employee", company_id=company_id)
+    employee_login = client.post("/api/login", json={
+        "email": "needsid@login.test", "password": "correct-horse-battery",
+    })
+    assert employee_login.status_code == 400
+    assert employee_login.get_json()["workspace_id_required"] is True
+    employee_with_id = client.post("/api/login", json={
+        "email": "needsid@login.test", "password": "correct-horse-battery", "company_id": company_id,
+    })
+    assert employee_with_id.status_code == 200
 
 
 def test_role_editing_permissions(client):

@@ -8,6 +8,7 @@
     "devUrl": "https://taskoworkspace.up.railway.app/app"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "title": "Tasko Workspace",
@@ -16,7 +17,8 @@
         "minWidth": 960,
         "minHeight": 640,
         "resizable": true,
-        "fullscreen": false
+        "fullscreen": false,
+        "backgroundThrottling": "disabled"
       }
     ],
     "security": {

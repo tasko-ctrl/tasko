@@ -254,8 +254,8 @@ WINDOWS_DOWNLOAD = {
     "filename": "Tasko-Workspace-0.1.0-x64-setup.exe",
     "version": "0.1.0",
     "architecture": "x64",
-    "size_bytes": 1888612,
-    "sha256": "07585e8d5da654be5fdb1328f65487c9472f18a5c93a3f33c473e9e9299d15c7",
+    "size_bytes": 2107324,
+    "sha256": "a3c28f596d8c51c9c8feb87f2cd88c5fed50586dfd2aa2c3942157389eb1c5ea",
     "signed": False,
     "requirements": "Windows 10/11 · 64-bit · WebView2",
 }
@@ -4028,14 +4028,14 @@ HTML_TEMPLATE = r"""
                 
                 <input type="email" id="loginEmail" placeholder="name@company.com" autocomplete="email">
                 <input type="password" id="loginPassword" placeholder="••••••••••••" autocomplete="current-password">
-                <button type="button" onclick="nextLoginStep()">Continue to Workspace ID</button>
+                <button type="button" onclick="nextLoginStep()">Sign in</button>
                 <p style="margin-top:18px; font-size:0.85em; text-align:center;"><button type="button" onclick="window.showResetPanel()" style="background:none; border:none; color:var(--subtext); cursor:pointer; padding:0; font-size:1em; text-decoration:underline; box-shadow:none; width:auto; display:inline;">Forgot password?</button></p>
                 <p style="margin-top:12px; font-size:0.85em; text-align:center; color:var(--subtext);">Don't have an account? <button type="button" onclick="window.toggleAuth('signup')" style="background:none; border:none; color:var(--accent); cursor:pointer; padding:0; font-size:1em; font-weight:500; text-decoration:underline; box-shadow:none; width:auto; display:inline;">Sign up</button></p>
             </div>
 
             <div id="loginCompanyModal" class="hidden">
-                <h3 style="color:var(--subtext); font-size:0.9em; margin-bottom:18px; font-weight: 500;">Enter Workspace ID</h3>
-                <p style="font-size:0.85em; color:var(--subtext); margin-bottom:14px;">Please provide your company's Workspace ID to access your dashboard.</p>
+                <h3 style="color:var(--subtext); font-size:0.9em; margin-bottom:18px; font-weight: 500;">Employee Sign In</h3>
+                <p style="font-size:0.85em; color:var(--subtext); margin-bottom:14px;">Enter the Workspace ID provided by your CEO.</p>
                 <input type="text" id="loginCompanyId" placeholder="Workspace Company ID">
                 <div style="display:flex; gap:10px;">
                     <button type="button" onclick="backToLoginCredentials()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); box-shadow:none;">Back</button>
@@ -4719,7 +4719,7 @@ HTML_TEMPLATE = r"""
                                     <button type="button" id="soundToggle" class="motion-toggle" role="switch" aria-checked="true" onclick="toggleSoundSetting()"><span class="motion-knob"></span></button>
                                 </div>
                                 <div class="settings-row">
-                                    <div><b>Desktop notifications</b><p>Ask the browser to show a notification for new activity.</p></div>
+                                    <div><b>Device notifications</b><p>Show native Windows or Android notifications for new activity. In the desktop app, closing the window keeps Tasko in the system tray and checking in the background.</p></div>
                                     <button type="button" id="desktopToggle" class="motion-toggle" role="switch" aria-checked="false" onclick="toggleDesktopNotifications()"><span class="motion-knob"></span></button>
                                 </div>
                                 <div class="settings-row">
@@ -5462,6 +5462,7 @@ HTML_TEMPLATE = r"""
                 if (notifBaselineReady) {
                     playChime("notification");
                     showDesktopNotification();
+                    sendNativeNotification();
                 }
                 badge.classList.remove("pop");
                 void badge.offsetWidth;
@@ -5937,12 +5938,97 @@ HTML_TEMPLATE = r"""
             if (toggle) toggle.classList.toggle("on", !hide);
         }
 
-        window.toggleDesktopNotifications = function() {
+        function tauriNotificationApi() {
+            try { return (window.__TAURI__ && window.__TAURI__.notification) || null; } catch (err) { return null; }
+        }
+
+        let nativeNotifInitStarted = false;
+        let nativeNotifChannelReady = false;
+
+        async function prepareNativeNotifications() {
+            const api = tauriNotificationApi();
+            if (!api || nativeNotifInitStarted) return;
+            nativeNotifInitStarted = true;
+            if (!nativeNotifChannelReady && typeof api.createChannel === "function") {
+                try {
+                    const importance = api.Importance && api.Importance.Default !== undefined ? api.Importance.Default : 3;
+                    const visibility = api.Visibility && api.Visibility.Private !== undefined ? api.Visibility.Private : 1;
+                    await api.createChannel({
+                        id: "tasko_activity",
+                        name: "Tasko activity",
+                        description: "New activity in your Tasko workspace",
+                        importance: importance,
+                        visibility: visibility,
+                        vibration: true,
+                        lights: true
+                    });
+                    nativeNotifChannelReady = true;
+                } catch (err) {
+                    // Desktop builds may expose the function but not implement channels.
+                    console.log("Notification channel setup skipped:", err);
+                }
+            }
+            try {
+                let granted = await api.isPermissionGranted();
+                let pref = null;
+                try { pref = localStorage.getItem("tasko_desktop_notifications"); } catch (err) {}
+                if (!granted && pref !== "0") {
+                    const permission = await api.requestPermission();
+                    granted = permission === "granted";
+                }
+                if (granted) {
+                    if (pref === null) {
+                        try { localStorage.setItem("tasko_desktop_notifications", "1"); } catch (err) {}
+                    }
+                    applyDesktopSetting();
+                }
+            } catch (err) { console.log("Native notification setup failed:", err); }
+        }
+
+        async function sendNativeNotification() {
+            const api = tauriNotificationApi();
+            let on = false;
+            try { on = localStorage.getItem("tasko_desktop_notifications") === "1"; } catch (err) {}
+            if (!api || !on) return false;
+            if (!document.hidden && document.hasFocus()) return false;
+            try {
+                const payload = {
+                    title: "Tasko Workspace",
+                    body: "You have new activity in your workspace."
+                };
+                if (nativeNotifChannelReady) payload.channelId = "tasko_activity";
+                await api.sendNotification(payload);
+                return true;
+            } catch (err) {
+                console.log("Native notification failed:", err);
+                return false;
+            }
+        }
+
+        window.toggleDesktopNotifications = async function() {
             const on = document.getElementById("desktopToggle").classList.contains("on");
             if (on) {
                 try { localStorage.setItem("tasko_desktop_notifications", "0"); } catch (err) {}
                 applyDesktopSetting();
-                showToast("Desktop notifications off.", "info");
+                showToast("Device notifications off.", "info");
+                return;
+            }
+            const nativeApi = tauriNotificationApi();
+            if (nativeApi) {
+                try {
+                    await prepareNativeNotifications();
+                    let granted = await nativeApi.isPermissionGranted();
+                    if (!granted) granted = (await nativeApi.requestPermission()) === "granted";
+                    if (granted) {
+                        try { localStorage.setItem("tasko_desktop_notifications", "1"); } catch (err) {}
+                        applyDesktopSetting();
+                        showToast("Device notifications on.", "info");
+                    } else {
+                        showToast("Notification permission was not granted by Windows or Android.", "error");
+                    }
+                } catch (err) {
+                    showToast("This device could not enable notifications.", "error");
+                }
                 return;
             }
             if (!("Notification" in window)) {
@@ -5960,10 +6046,20 @@ HTML_TEMPLATE = r"""
             });
         };
 
+        function setBackgroundNotificationCookie(on) {
+            try {
+                const age = on ? 31536000 : 0;
+                document.cookie = "tasko_bg_notifications=" + (on ? "1" : "0")
+                    + "; Path=/; Max-Age=" + age + "; SameSite=Lax"
+                    + (window.location.protocol === "https:" ? "; Secure" : "");
+            } catch (err) {}
+        }
+
         function applyDesktopSetting() {
             let on = false;
             try { on = localStorage.getItem("tasko_desktop_notifications") === "1"; } catch (err) {}
-            if (!("Notification" in window) || Notification.permission !== "granted") on = false;
+            if (!tauriNotificationApi() && (!("Notification" in window) || Notification.permission !== "granted")) on = false;
+            if (tauriNotificationApi()) setBackgroundNotificationCookie(on);
             const toggle = document.getElementById("desktopToggle");
             if (toggle) toggle.classList.toggle("on", on);
         }
@@ -6733,15 +6829,56 @@ HTML_TEMPLATE = r"""
             }
         };
 
-        window.nextLoginStep = function() {
+        function applyLoginResult(res, result) {
+            if (res.ok && result.verify_required) {
+                document.getElementById("loginCompanyModal").classList.add("hidden");
+                document.getElementById("loginForm").classList.add("hidden");
+                beginEmailVerification(result);
+                return true;
+            }
+            if (res.ok) {
+                currentUser = result.user;
+                authToken = "cookie";
+                localStorage.setItem("tasko_user", JSON.stringify(currentUser));
+                localStorage.removeItem("tasko_token");
+                showToast("Logged in successfully!");
+                checkLoginState();
+                return true;
+            }
+            if (result.workspace_id_required) {
+                document.getElementById("loginForm").classList.add("hidden");
+                document.getElementById("loginCompanyModal").classList.remove("hidden");
+                const workspaceInput = document.getElementById("loginCompanyId");
+                if (workspaceInput) workspaceInput.focus();
+                return true;
+            }
+            showToast(result.error || "Sign in failed.", "error");
+            return false;
+        }
+
+        window.nextLoginStep = async function() {
             const email = document.getElementById("loginEmail").value.trim();
             const password = document.getElementById("loginPassword").value;
             if (!email || !password) {
                 showToast("Please enter both email and password.", "error");
                 return;
             }
-            document.getElementById("loginForm").classList.add("hidden");
-            document.getElementById("loginCompanyModal").classList.remove("hidden");
+            // CEOs do not need a Workspace ID. Try email + password first; only
+            // employee accounts are sent to the Workspace ID step.
+            showLoader("Signing into workspace...");
+            try {
+                const res = await fetch("/api/login", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ email: email, password: password })
+                });
+                const result = await res.json().catch(() => ({}));
+                applyLoginResult(res, result);
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            } finally {
+                hideLoader();
+            }
         };
 
         window.backToLoginCredentials = function() {
@@ -6855,19 +6992,7 @@ HTML_TEMPLATE = r"""
                     body: JSON.stringify(data)
                 });
                 const result = await res.json().catch(() => ({}));
-                if (res.ok && result.verify_required) {
-                    document.getElementById("loginCompanyModal").classList.add("hidden");
-                    beginEmailVerification(result);
-                } else if (res.ok) {
-                    currentUser = result.user;
-                    authToken = "cookie";
-                    localStorage.setItem("tasko_user", JSON.stringify(currentUser));
-                    localStorage.removeItem("tasko_token");
-                    showToast("Logged in successfully!");
-                    checkLoginState();
-                } else {
-                    showToast(result.error || "Sign in failed.", "error");
-                }
+                applyLoginResult(res, result);
             } catch (err) {
                 showToast("Network error. Please try again.", "error");
             } finally {
@@ -7692,6 +7817,7 @@ HTML_TEMPLATE = r"""
             }
             restartAutoRefreshInterval();
             handleFlowReturn();
+            prepareNativeNotifications();
             refreshNotificationCount();
             startNotificationPolling();
             setTimeout(() => {
@@ -11631,8 +11757,8 @@ def login():
     password = data.get("password") if isinstance(data.get("password"), str) else ""
     company_id = clean_text(data.get("company_id"), 20)
 
-    if not email or not password or not company_id:
-        return jsonify({"error": "Email, password, and Workspace ID are required."}), 400
+    if not email or not password:
+        return jsonify({"error": "Email and password are required."}), 400
 
     with get_db() as conn:
         row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
@@ -11672,7 +11798,14 @@ def login():
             return jsonify({"error": "Invalid email or password."}), 401
         if not check_password_hash(row["password_hash"], password):
             return jsonify({"error": "Invalid email or password."}), 401
-        if str(row["company_id"]) != company_id:
+        # CEOs own their workspace and are identified by email + password alone.
+        # Employee accounts still need the Workspace ID to enter the right workspace.
+        if row["role"] != "CEO" and not company_id:
+            return jsonify({
+                "error": "Workspace ID is required for employee accounts.",
+                "workspace_id_required": True,
+            }), 400
+        if company_id and str(row["company_id"]) != company_id:
             return jsonify({"error": "Invalid Workspace ID for this account."}), 401
         if row["status"] == "Kicked":
             return jsonify({"error": "You were removed from this workspace. Sign up again to re-apply."}), 403
@@ -12047,7 +12180,7 @@ def add_task():
             if not team:
                 return jsonify({"error": "That team is not in your workspace."}), 404
             members = conn.execute(
-                "SELECT u.name FROM team_members m JOIN users u ON u.email = m.employee_email "
+                "SELECT u.name, u.email FROM team_members m JOIN users u ON u.email = m.employee_email "
                 "WHERE m.team_id = ? AND m.company_id = ? AND u.status = 'Approved' ORDER BY u.name",
                 (team_id, company_id)
             ).fetchall()
@@ -12058,6 +12191,12 @@ def add_task():
                     "INSERT INTO tasks (title, description, assigned_to, deadline, priority, status, ai_comment, created_at, created_by, company_id) "
                     "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?)",
                     (title, description, member["name"], deadline, priority, created_at, user["name"], company_id)
+                )
+                _notify_user(
+                    conn, company_id, member["email"], f"New operation: {title}",
+                    f"Assigned by {user['name']} · {priority} priority"
+                    + (f" · deadline {deadline}" if deadline else "") + ".",
+                    "/app", "Open Assigned Operations"
                 )
             log_history(
                 conn, company_id,
@@ -12074,6 +12213,17 @@ def add_task():
             "VALUES (?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?)",
             (title, description, assigned_to, deadline, priority, created_at, user["name"], company_id)
         )
+        assignee = conn.execute(
+            "SELECT email FROM users WHERE name = ? AND company_id = ? AND status = 'Approved'",
+            (assigned_to, company_id)
+        ).fetchone()
+        if assignee:
+            _notify_user(
+                conn, company_id, assignee["email"], f"New operation: {title}",
+                f"Assigned by {user['name']} · {priority} priority"
+                + (f" · deadline {deadline}" if deadline else "") + ".",
+                "/app", "Open Assigned Operations"
+            )
         log_history(conn, company_id, f"Task '{title}' assigned to {assigned_to} (Deadline: {deadline or 'None'}) by {user['name']}")
 
     return jsonify({"success": True})
