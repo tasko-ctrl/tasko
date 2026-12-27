@@ -61,24 +61,26 @@ employee approvals and activity logs fully working. Three features are Flow-only
 - Employee permissions (changing stances/permissions; approvals still work on Free)
 - Team chat
 
-Flow is bought by the CEO from the **Flow** page. Pricing:
+Flow pricing has two payer rules:
 
-| Plan | Price |
-| --- | --- |
-| Up to 50 people | ₹149 / person / month (the CEO is counted as a person) |
-| 51-100 people | ₹7,999 / company / month (flat) |
-| More than 100 people | Contact us — self-serve checkout is disabled |
+| Workspace size | Who pays | Price |
+| --- | --- | --- |
+| 1-50 people | Each person buys their own Flow | ₹149 / person / month |
+| 51-100 people | The CEO buys one company plan for everyone | ₹7,999 / company / month (flat) |
+| More than 100 people | Contact us — self-serve checkout is disabled | Custom |
 
-The workspace's **people limit** is set separately by the CEO in Settings and can be any
-value; Flow only affects billing and features. Per-user plans cover at most 50 actual
-people; a workspace with 51-100 people must use the ₹7,999 company plan. A workspace
-with more than 100 people cannot start a PayU checkout and is directed to contact
-support. The CEO is asked how many people the company has when creating the workspace
-(employees are never asked). New employees see "This workspace is full... Ask your CEO to
-increase the people limit" once every seat is taken.
+In a 1-50 person workspace, a personal Flow subscription gives Flow features only to the
+person who bought it; it does not buy workspace seats or change the people limit. The CEO
+sets the workspace people limit separately in Settings. In a 51-100 person workspace, the
+₹7,999 company plan is paid once by the CEO and Flow covers every approved employee.
+A workspace with more than 100 people is directed to contact support. New employees see
+"This workspace is full... Ask your CEO to increase the people limit" once every seat is
+taken.
 
-A confirmed plan runs for 30 days. Employees can press **Request CEO to pay for Flow**;
-the request appears on the CEO's Flow page and is closed automatically when Flow is bought.
+A confirmed plan runs for 30 days. In the 51-100 person band, employees can still press
+**Ask CEO to enable company Flow**; the request appears on the CEO's Flow page and is
+closed automatically when the company plan is bought. In the 1-50 band, each employee
+upgrades and renews their own Flow directly.
 
 Teams are managed by the CEO on the **Teams** page: create a team, pick a manager and
 tick its members. Anyone with the `assign_tasks` permission can then choose a team in
