@@ -290,6 +290,52 @@ def test_landing_and_app_pages(client):
     assert "Reduced motion" in page
 
 
+def test_seo_foundations_robots_sitemap_and_structured_data(client):
+    import json
+    import re
+
+    landing = client.get("/").get_data(as_text=True)
+    assert '<link rel="canonical" href="https://tasko.test/">' in landing
+    assert '<meta name="robots" content="index, follow, max-image-preview:large' in landing
+    assert '<meta property="og:image" content="https://tasko.test/static/landing/tasko-social-preview.png">' in landing
+    assert '<meta name="twitter:card" content="summary_large_image">' in landing
+    assert 'id="faq"' in landing
+    assert 'id="faq-heading"' in landing
+    blocks = re.findall(r'<script type="application/ld\+json">(.*?)</script>', landing, re.S)
+    assert len(blocks) == 1
+    graph = json.loads(blocks[0])["@graph"]
+    types = {item["@type"] for item in graph}
+    assert {"Organization", "WebSite", "SoftwareApplication", "FAQPage"} <= types
+    faq = next(item for item in graph if item["@type"] == "FAQPage")
+    assert len(faq["mainEntity"]) == 5
+    assert faq["mainEntity"][0]["name"] == "What is Tasko Workspace?"
+    assert "Tasko Workspace" in graph[0]["name"]
+    assert "AI proof verification" in next(
+        item for item in graph if item["@type"] == "SoftwareApplication")["featureList"]
+    assert client.get("/static/landing/tasko-social-preview.png").status_code == 200
+
+    robots = client.get("/robots.txt")
+    assert robots.status_code == 200
+    assert robots.mimetype == "text/plain"
+    robots_text = robots.get_data(as_text=True)
+    assert "Allow: /" in robots_text
+    assert "Disallow: /api/" in robots_text
+    assert "Disallow: /admin/" in robots_text
+    assert "Sitemap: https://tasko.test/sitemap.xml" in robots_text
+
+    sitemap = client.get("/sitemap.xml")
+    assert sitemap.status_code == 200
+    assert sitemap.mimetype == "application/xml"
+    sitemap_text = sitemap.get_data(as_text=True)
+    assert "<loc>https://tasko.test/</loc>" in sitemap_text
+    assert "<loc>https://tasko.test/demo</loc>" in sitemap_text
+    assert "<loc>https://tasko.test/app</loc>" not in sitemap_text
+    assert '<meta name="robots" content="noindex, nofollow">' in client.get("/app").get_data(as_text=True)
+    demo = client.get("/demo").get_data(as_text=True)
+    assert '<link rel="canonical" href="https://tasko.test/demo">' in demo
+    assert '<meta name="description" content="Explore Tasko Workspace' in demo
+
+
 def test_ceo_can_create_workspace_and_task(client):
     data = signup(client, "Alice", "alice@acme.test")
     assert data["user"]["role"] == "CEO"

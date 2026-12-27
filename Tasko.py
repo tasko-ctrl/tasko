@@ -23,7 +23,7 @@ from urllib.parse import urlencode, urlparse
 
 import jwt
 import requests
-from flask import (Flask, abort, g, jsonify, redirect, request, render_template,
+from flask import (Flask, Response, abort, g, jsonify, redirect, request, render_template,
                    render_template_string, send_file, url_for)
 from google import genai
 from google.genai import types
@@ -358,6 +358,9 @@ if not PUBLIC_BASE_URL:
         PUBLIC_BASE_URL = _railway_domain
 if PUBLIC_BASE_URL:
     app.logger.info("PayU callback origin: %s", PUBLIC_BASE_URL)
+
+GOOGLE_SITE_VERIFICATION = (os.environ.get("GOOGLE_SITE_VERIFICATION") or "").strip()
+BING_SITE_VERIFICATION = (os.environ.get("BING_SITE_VERIFICATION") or "").strip()
 
 
 def payu_config_error():
@@ -2756,6 +2759,7 @@ HTML_TEMPLATE = r"""
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Tasko">
     <link rel="manifest" href="/manifest.webmanifest?v=1">
+    <meta name="robots" content="noindex, nofollow">
     <title>Tasko - Workspace Manager</title>
     <script>
         // Apply the saved motion preference before the first paint to avoid a flash.
@@ -10082,14 +10086,158 @@ def download_android_apk():
     )
 
 
+LANDING_FAQ = [
+    {
+        "question": "What is Tasko Workspace?",
+        "answer": "Tasko Workspace is AI-powered task management and team accountability software. "
+                  "Managers assign tasks, teams submit work, and photo proof can be checked against instructions. "
+                  "Tasko also includes daily routines, sequential workflows, teams, comments and an audit trail.",
+    },
+    {
+        "question": "How does Tasko's AI proof verification work?",
+        "answer": "The assignee uploads a photo as proof. Tasko sends the image and the task's title and instructions "
+                  "to Google Gemini, which returns a pass or fail with a reason and confidence score. The assigner "
+                  "can switch AI verification on or off for each task, and workflow steps always require it.",
+    },
+    {
+        "question": "Is Tasko free to use?",
+        "answer": "Yes. You can create a free workspace. Optional Tasko Flow plans add more capacity and advanced "
+                  "features; current plans and prices are shown in the pricing section above.",
+    },
+    {
+        "question": "Does Tasko work on Windows, Android, iPhone and Mac?",
+        "answer": "Tasko runs in any modern browser as an installable PWA. Native apps are available for Windows and "
+                  "Android, with macOS and iOS releases planned when verified builds are ready.",
+    },
+    {
+        "question": "Who is Tasko Workspace for?",
+        "answer": "Tasko is built for operations teams, retail and field teams, agencies and software teams that need "
+                  "clear accountability without constant status meetings. It replaces scattered task lists, spreadsheets "
+                  "and chat check-ins with one shared workspace.",
+    },
+]
+
+
+def _seo_base_url():
+    return (PUBLIC_BASE_URL or request.url_root.rstrip("/")).rstrip("/")
+
+
+def _landing_structured_data(base_url, faq_items):
+    organization_id = f"{base_url}/#organization"
+    website_id = f"{base_url}/#website"
+    software_id = f"{base_url}/#software"
+    return {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "Organization",
+                "@id": organization_id,
+                "name": "Tasko Workspace",
+                "alternateName": "Tasko",
+                "url": f"{base_url}/",
+                "logo": {"@type": "ImageObject", "url": f"{base_url}/icon-512.png"},
+                "email": "taskofeedback@gmail.com",
+                "founder": [{"@type": "Person", "name": "Bhavik Jindal"},
+                            {"@type": "Person", "name": "Tarun Jindal"}],
+                "address": {"@type": "PostalAddress", "addressRegion": "Haryana", "addressCountry": "IN"},
+                "sameAs": ["https://github.com/tasko-ctrl/tasko"],
+            },
+            {
+                "@type": "WebSite",
+                "@id": website_id,
+                "url": f"{base_url}/",
+                "name": "Tasko Workspace",
+                "alternateName": "Tasko",
+                "description": "AI task management, proof verification and team accountability software.",
+                "inLanguage": "en",
+                "publisher": {"@id": organization_id},
+            },
+            {
+                "@type": "SoftwareApplication",
+                "@id": software_id,
+                "name": "Tasko Workspace",
+                "url": f"{base_url}/",
+                "applicationCategory": "BusinessApplication",
+                "operatingSystem": "Web, Windows, Android",
+                "description": "Assign tasks, verify proof photos with AI, run daily routines and keep teams accountable.",
+                "image": f"{base_url}/static/landing/tasko-social-preview.png",
+                "downloadUrl": f"{base_url}/#downloads",
+                "featureList": [
+                    "AI proof verification", "Task assignment and deadlines", "Teams and roles",
+                    "Daily routines and sequential workflows", "Audit trail and activity history",
+                    "Windows and Android apps with browser PWA",
+                ],
+                "offers": {
+                    "@type": "Offer", "price": "0", "priceCurrency": "INR",
+                    "availability": "https://schema.org/InStock", "url": f"{base_url}/#pricing",
+                    "description": "Free workspace; optional Tasko Flow plans are available.",
+                },
+                "publisher": {"@id": organization_id},
+            },
+            {
+                "@type": "FAQPage",
+                "@id": f"{base_url}/#faq",
+                "url": f"{base_url}/#faq",
+                "mainEntity": [
+                    {"@type": "Question", "name": item["question"],
+                     "acceptedAnswer": {"@type": "Answer", "text": item["answer"]}}
+                    for item in faq_items
+                ],
+            },
+        ],
+    }
+
+
 @app.route("/")
 def landing_page():
+    base_url = _seo_base_url()
     return render_template(
         "landing.html",
         christmas=CHRISTMAS_OFFER,
         windows_download=WINDOWS_DOWNLOAD,
         android_download=ANDROID_DOWNLOAD,
+        canonical_base=base_url,
+        faq_items=LANDING_FAQ,
+        structured_data=_landing_structured_data(base_url, LANDING_FAQ),
+        google_site_verification=GOOGLE_SITE_VERIFICATION,
+        bing_site_verification=BING_SITE_VERIFICATION,
     )
+
+
+@app.route("/robots.txt")
+def robots_txt():
+    body = (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /api/\n"
+        "Disallow: /admin/\n"
+        "\n"
+        f"Sitemap: {_seo_base_url()}/sitemap.xml\n"
+    )
+    return Response(body, mimetype="text/plain")
+
+
+@app.route("/sitemap.xml")
+def sitemap_xml():
+    base_url = _seo_base_url()
+    lastmod = datetime.date.today().isoformat()
+    pages = [
+        ("/", "weekly", "1.0"),
+        ("/demo", "monthly", "0.7"),
+        ("/terms", "yearly", "0.2"),
+        ("/privacy", "yearly", "0.2"),
+        ("/refund", "yearly", "0.2"),
+    ]
+    rows = []
+    for path, changefreq, priority in pages:
+        rows.append(
+            f"<url><loc>{html_lib.escape(base_url + path)}</loc><lastmod>{lastmod}</lastmod>"
+            f"<changefreq>{changefreq}</changefreq><priority>{priority}</priority></url>"
+        )
+    body = ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            + "".join(rows) + "</urlset>")
+    return Response(body, mimetype="application/xml")
 
 
 DEMO_HTML = r"""<!DOCTYPE html>
@@ -10098,6 +10246,16 @@ DEMO_HTML = r"""<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Tasko Live Demo - Sample Workspace</title>
+<meta name="description" content="Explore Tasko Workspace in a live sample workspace: assign tasks, review AI proof verification, run sequential routines and see the audit trail.">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<link rel="canonical" href="{{ canonical_base }}/demo">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tasko Workspace">
+<meta property="og:title" content="Tasko Live Demo - Sample Workspace">
+<meta property="og:description" content="Try Tasko Workspace: task assignment, AI proof verification, sequential routines and audit trail.">
+<meta property="og:url" content="{{ canonical_base }}/demo">
+<meta property="og:image" content="{{ canonical_base }}/static/landing/tasko-social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.ico?v=3">
 <style>
   :root { --bg:#07090e; --panel:#0f1523; --panel2:#0b111c; --line:#1a2234; --text:#ededef;
@@ -10285,7 +10443,7 @@ DEMO_HTML = r"""<!DOCTYPE html>
 
 @app.route("/demo")
 def demo_page():
-    return render_template_string(DEMO_HTML)
+    return render_template_string(DEMO_HTML, canonical_base=_seo_base_url())
 
 
 @app.route("/app")
