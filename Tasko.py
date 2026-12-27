@@ -8184,21 +8184,17 @@ HTML_TEMPLATE = r"""
                     openFlowSection();
                     showToast(result.error || "Please contact us for a custom Flow plan.", "info");
                 } else if (result.code === "flow_upgrade_required") {
-                    flowRequestedCompanySize = result.company_size || size;
-                    flowBillingMode = result.billing_mode || "company";
-                    flowHeadcountTier = result.required_tier || flowHeadcountTier;
+                    flowBillingMode = "company";
+                    flowHeadcountTier = "5+";
                     applyFlowUI();
                     openFlowSection();
-                    showToast(flowBillingMode === "company"
-                        ? `${flowRequestedCompanySize} people needs the 51-100 company plan (Rs 7,999/month). Choose it below to continue.`
-                        : `Flow for 1-50 people is personal: each person buys their own plan. Open Flow to upgrade.`, "info");
+                    showToast(result.error || "From 5 users the CEO pays once for everyone. Open Flow to continue.", "info");
                 } else if (result.code === "flow_seats_exceeded") {
-                    flowRequestedCompanySize = result.required_seats || size;
-                    flowBillingMode = result.billing_mode || "individual";
-                    flowHeadcountTier = result.required_tier || flowHeadcountTier;
+                    flowBillingMode = "company";
+                    flowHeadcountTier = "5+";
                     applyFlowUI();
                     openFlowSection();
-                    showToast(result.error || "Buy more Flow seats before raising the people limit.", "info");
+                    showToast(result.error || "Open Flow to pay for the current number of users.", "info");
                 } else {
                     showToast(result.error || "Could not update the people limit.", "error");
                 }
