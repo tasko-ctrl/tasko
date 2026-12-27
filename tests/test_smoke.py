@@ -999,6 +999,34 @@ def test_ceo_login_without_workspace_id_and_employee_workspace_step(client):
     assert employee_with_id.status_code == 200
 
 
+def test_assignee_browser_timezone_drives_schedule(client):
+    ceo = signup(client, "Tz Boss", "tzboss@tz.test", company_name="Timezone Workspace")
+    company_id = str(ceo["user"]["company_id"])
+    employee = signup(client, "Tz Worker", "tzworker@tz.test", role="Employee", company_id=company_id)
+    assert client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": "tzworker@tz.test", "stance": "Ops", "permissions": []}).status_code == 200
+    assert client.post("/api/profile/timezone", headers=auth(employee["token"]),
+                       json={"timezone": "America/New_York"}).status_code == 200
+    today = Tasko.now_local().date().isoformat()
+    created = client.post("/api/scheduled-operations", headers=auth(ceo["token"]), json={
+        "title": "Timezone test task", "description": "Uses the assignee's clock",
+        "assigned_to": "tzworker@tz.test", "priority": "Medium", "schedule_kind": "custom",
+        "start_date": today, "run_time": "09:00", "timezone": "Asia/Kolkata",
+        "weekdays": [0, 2, 4], "duration_minutes": 15, "notification": True})
+    assert created.status_code == 200, created.get_json()
+    with Tasko.get_db() as conn:
+        row = conn.execute("SELECT * FROM scheduled_operations WHERE id = ?",
+                           (created.get_json()["id"],)).fetchone()
+    assert row["timezone"] == "America/New_York"
+    assert row["weekdays"] == "0,2,4"
+    assert client.post("/api/profile/timezone", headers=auth(employee["token"]),
+                       json={"timezone": "America/Chicago"}).status_code == 200
+    with Tasko.get_db() as conn:
+        changed = conn.execute("SELECT timezone FROM scheduled_operations WHERE id = ?",
+                               (created.get_json()["id"],)).fetchone()
+    assert changed["timezone"] == "America/Chicago"
+
+
 def test_role_editing_permissions(client):
     ceo = signup(client, "Fay", "fay@roles.test", company_name="Roles")
     company_id = str(ceo["user"]["company_id"])

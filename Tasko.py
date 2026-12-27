@@ -910,6 +910,7 @@ def init_db():
             ("created_at", "created_at INTEGER NOT NULL DEFAULT 0"),
             ("avatar", "avatar TEXT NOT NULL DEFAULT ''"),
             ("country", "country TEXT NOT NULL DEFAULT ''"),
+            ("timezone", "timezone TEXT NOT NULL DEFAULT ''"),
         ):
             existing_cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
             if column not in existing_cols:
@@ -1403,6 +1404,37 @@ def _create_scheduled_tasks(conn, schedule, occurrence_ts):
         log_history(conn, company_id,
                     f"Scheduled operation '{schedule['title']}' generated for "
                     f"{', '.join(name for _, name in recipients)}")
+
+
+def _refresh_user_schedule_timezones(conn, email, company_id, timezone_name):
+    """Recalculate future activations when a user's browser timezone changes."""
+    try:
+        _schedule_timezone(timezone_name)
+    except ValueError:
+        return
+    now_ts = int(time.time())
+    for table in ("scheduled_operations", "workflows"):
+        if table == "scheduled_operations":
+            rows = conn.execute(
+                "SELECT * FROM scheduled_operations WHERE company_id = ? AND assigned_to = ? "
+                "AND active = 1 AND next_run_at IS NOT NULL", (company_id, email)
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM workflows WHERE company_id = ? AND assigned_to = ? "
+                "AND status = 'scheduled' AND next_run_at IS NOT NULL", (company_id, email)
+            ).fetchall()
+        for row in rows:
+            definition = dict(row)
+            definition["timezone"] = timezone_name
+            try:
+                next_run = _compute_schedule_next(definition, reference_ts=now_ts)
+            except ValueError:
+                continue
+            conn.execute(
+                f"UPDATE {table} SET timezone = ?, next_run_at = ? WHERE id = ? AND company_id = ?",
+                (timezone_name, next_run, row["id"], company_id)
+            )
 
 
 def run_due_scheduled_operations(now_ts=None):
@@ -3585,6 +3617,12 @@ HTML_TEMPLATE = r"""
         .settings-card h2 { margin-top: 0; }
         .settings-card .card { margin-bottom: 0; }
         .settings-label { font-size: 0.82em; color: var(--subtext); display: block; margin: 16px 0 6px; }
+        .day-picker { display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0 16px; }
+        .day-chip { position: relative; display: inline-flex; width: auto; margin: 0; cursor: pointer; }
+        .day-chip input { position: absolute; opacity: 0; pointer-events: none; width: auto; height: auto; margin: 0; }
+        .day-chip span { min-width: 44px; height: 38px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border-color); background: var(--input-bg); color: var(--subtext); font-size: 0.8em; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease; }
+        .day-chip input:checked + span { background: var(--accent); border-color: var(--accent); color: #fff; }
+        .day-chip input:focus-visible + span { outline: 2px solid var(--champagne-ink, var(--accent)); outline-offset: 2px; }
         .settings-inline { display: flex; gap: 10px; align-items: center; }
         .settings-inline input { margin: 0; flex: 1; }
         .settings-save { width: auto; padding: 0 16px; margin: 0; height: 42px; }
@@ -4285,26 +4323,36 @@ HTML_TEMPLATE = r"""
                 <div class="card">
                     <h2>Scheduled Operations</h2>
                     <p style="font-size:0.88em;color:var(--subtext);">Operations activate automatically from the backend scheduler, even when nobody has Tasko open.</p>
-                    <label class="settings-label">Operation title</label>
+                    <label class="settings-label">What needs to happen?</label>
                     <input type="text" id="schedTitle" maxlength="200" placeholder="e.g. Open the office">
-                    <label class="settings-label">Instructions</label>
-                    <textarea id="schedDescription" rows="2" maxlength="4000" placeholder="What needs to be done and what proof is required?"></textarea>
+                    <label class="settings-label">Tell them exactly what to do</label>
+                    <textarea id="schedDescription" rows="2" maxlength="4000" placeholder="e.g. Unlock the front door, turn on the lights, and take a photo of the reception."></textarea>
                     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">
-                        <div><label class="settings-label">Assignee or team</label><select id="schedAssignee"></select></div>
-                        <div><label class="settings-label">Priority</label><select id="schedPriority"><option>Low</option><option selected>Medium</option><option>High</option></select></div>
+                        <div><label class="settings-label">Who should do it?</label><select id="schedAssignee"></select></div>
+                        <div><label class="settings-label">How important is it?</label><select id="schedPriority"><option>Low</option><option selected>Medium</option><option>High</option></select></div>
                     </div>
                     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;">
-                        <div><label class="settings-label">Start date</label><input type="date" id="schedStartDate"></div>
-                        <div><label class="settings-label">Activation time</label><input type="time" id="schedRunTime" value="09:00"></div>
-                        <div><label class="settings-label">Timezone</label><input type="text" id="schedTimezone" placeholder="Asia/Kolkata"></div>
+                        <div><label class="settings-label">Which day should it start?</label><input type="date" id="schedStartDate"></div>
+                        <div><label class="settings-label">What time?</label><input type="time" id="schedRunTime" value="09:00"></div>
                     </div>
                     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;">
-                        <div><label class="settings-label">Recurrence</label><select id="schedKind"><option value="once">One-time</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom weekdays</option></select></div>
-                        <div><label class="settings-label">Weekdays (0=Mon … 6=Sun)</label><input type="text" id="schedWeekdays" placeholder="1,2,3,4,5"></div>
-                        <div><label class="settings-label">Deadline after activation (minutes)</label><input type="number" id="schedDuration" value="15" min="1" max="1440"></div>
+                        <div><label class="settings-label">How often?</label><select id="schedKind" onchange="syncScheduleDayPicker('schedKind', 'schedDaysWrap')"><option value="once">Just once</option><option value="daily">Every day</option><option value="custom">Some days of the week</option></select></div>
+                        <div><label class="settings-label">How long do they have to finish it?</label><select id="schedDuration"><option value="15" selected>15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option><option value="480">8 hours</option></select></div>
+                    </div>
+                    <div id="schedDaysWrap" class="hidden">
+                        <label class="settings-label">Which days?</label>
+                        <div class="day-picker" aria-label="Days of the week">
+                            <label class="day-chip"><input type="checkbox" name="schedDays" value="0" checked><span>Mon</span></label>
+                            <label class="day-chip"><input type="checkbox" name="schedDays" value="1" checked><span>Tue</span></label>
+                            <label class="day-chip"><input type="checkbox" name="schedDays" value="2" checked><span>Wed</span></label>
+                            <label class="day-chip"><input type="checkbox" name="schedDays" value="3" checked><span>Thu</span></label>
+                            <label class="day-chip"><input type="checkbox" name="schedDays" value="4" checked><span>Fri</span></label>
+                            <label class="day-chip"><input type="checkbox" name="schedDays" value="5"><span>Sat</span></label>
+                            <label class="day-chip"><input type="checkbox" name="schedDays" value="6"><span>Sun</span></label>
+                        </div>
                     </div>
                     <label style="display:flex;align-items:center;gap:8px;font-size:0.84em;color:var(--subtext);"><input type="checkbox" id="schedNotify" checked style="width:auto;margin:0;"> Notify the assignee when the operation becomes available</label>
-                    <button type="button" id="createScheduleBtn" onclick="createScheduledOperation()" style="margin-top:14px;width:auto;">Create scheduled operation</button>
+                    <button type="button" id="createScheduleBtn" onclick="createScheduledOperation()" style="margin-top:14px;width:auto;">Schedule this job</button>
                     <h4 style="margin-top:26px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">Scheduled operations</h4>
                     <div id="scheduledOpList"><span style="color:var(--subtext);font-size:0.85em;">Loading…</span></div>
                 </div>
@@ -4341,24 +4389,34 @@ HTML_TEMPLATE = r"""
             <div id="routinesConfigSection" class="section-view hidden">
                 <div class="card" id="workflowBuilderCard">
                     <h2>Sequential Daily Routine</h2>
-                    <p style="font-size:0.88em;color:var(--subtext);">Build an ordered opening routine: each step activates only after the previous step is accepted. Upcoming steps stay locked and never appear as actionable tasks.</p>
-                    <label class="settings-label">Workflow name</label>
+                    <p style="font-size:0.88em;color:var(--subtext);">Make a checklist that unlocks one step at a time. The next step appears only after the previous one is finished and accepted.</p>
+                    <label class="settings-label">What should we call this routine?</label>
                     <input type="text" id="workflowName" maxlength="160" placeholder="e.g. Office Opening Workflow">
                     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;">
-                        <div><label class="settings-label">Assigned employee</label><select id="workflowAssignee"></select></div>
-                        <div><label class="settings-label">Start date</label><input type="date" id="workflowStartDate"></div>
-                        <div><label class="settings-label">Activation time</label><input type="time" id="workflowRunTime" value="09:00"></div>
+                        <div><label class="settings-label">Who should do it?</label><select id="workflowAssignee"></select></div>
+                        <div><label class="settings-label">Which day should it start?</label><input type="date" id="workflowStartDate"></div>
+                        <div><label class="settings-label">What time?</label><input type="time" id="workflowRunTime" value="09:00"></div>
                     </div>
                     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;">
-                        <div><label class="settings-label">Recurrence</label><select id="workflowKind"><option value="once">One-time</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom weekdays</option></select></div>
-                        <div><label class="settings-label">Timezone</label><input type="text" id="workflowTimezone" placeholder="Asia/Kolkata"></div>
-                        <div><label class="settings-label">Weekdays (0=Mon … 6=Sun)</label><input type="text" id="workflowWeekdays" placeholder="1,2,3,4,5"></div>
+                        <div><label class="settings-label">How often?</label><select id="workflowKind" onchange="syncScheduleDayPicker('workflowKind', 'workflowDaysWrap')"><option value="once">Just once</option><option value="daily">Every day</option><option value="custom">Some days of the week</option></select></div>
                     </div>
-                    <h4 style="margin-top:16px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">Steps</h4>
+                    <div id="workflowDaysWrap" class="hidden">
+                        <label class="settings-label">Which days?</label>
+                        <div class="day-picker" aria-label="Days of the week">
+                            <label class="day-chip"><input type="checkbox" name="workflowDays" value="0" checked><span>Mon</span></label>
+                            <label class="day-chip"><input type="checkbox" name="workflowDays" value="1" checked><span>Tue</span></label>
+                            <label class="day-chip"><input type="checkbox" name="workflowDays" value="2" checked><span>Wed</span></label>
+                            <label class="day-chip"><input type="checkbox" name="workflowDays" value="3" checked><span>Thu</span></label>
+                            <label class="day-chip"><input type="checkbox" name="workflowDays" value="4" checked><span>Fri</span></label>
+                            <label class="day-chip"><input type="checkbox" name="workflowDays" value="5"><span>Sat</span></label>
+                            <label class="day-chip"><input type="checkbox" name="workflowDays" value="6"><span>Sun</span></label>
+                        </div>
+                    </div>
+                    <h4 style="margin-top:16px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">What happens, in order?</h4>
                     <div id="workflowSteps"></div>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
                         <button type="button" onclick="addWorkflowStep()" style="width:auto;background:var(--input-bg);border:1px solid var(--border-color);box-shadow:none;">+ Add step</button>
-                        <button type="button" id="createWorkflowBtn" onclick="createWorkflow()" style="width:auto;">Create workflow</button>
+                        <button type="button" id="createWorkflowBtn" onclick="createWorkflow()" style="width:auto;">Create this routine</button>
                     </div>
                     <h4 style="margin-top:26px;font-size:0.8em;color:var(--subtext);text-transform:uppercase;letter-spacing:0.05em;">Workflows</h4>
                     <div id="workflowList"><span style="color:var(--subtext);font-size:0.85em;">Loading…</span></div>
@@ -7006,6 +7064,7 @@ HTML_TEMPLATE = r"""
                 fetch("/api/logout", { method: "POST", credentials: "same-origin", keepalive: true });
             } catch (err) {}
             currentUser = null;
+            browserTimezoneSynced = false;
             historyTopId = null;
             historyOldestId = null;
             historyHasMore = false;
@@ -7819,6 +7878,7 @@ HTML_TEMPLATE = r"""
             restartAutoRefreshInterval();
             handleFlowReturn();
             prepareNativeNotifications();
+            syncBrowserTimezone();
             refreshNotificationCount();
             startNotificationPolling();
             setTimeout(() => {
@@ -9735,13 +9795,48 @@ HTML_TEMPLATE = r"""
             });
         };
 
+        function browserTimezone() {
+            try {
+                return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+            } catch (err) {
+                return "UTC";
+            }
+        }
+
+        function syncScheduleDayPicker(kindId, wrapId) {
+            const kind = (document.getElementById(kindId) || {}).value || "once";
+            const wrap = document.getElementById(wrapId);
+            if (wrap) wrap.classList.toggle("hidden", !["custom", "weekly"].includes(kind));
+        }
+
+        function selectedWeekdays(name) {
+            return Array.from(document.querySelectorAll(`input[name="${name}"]:checked`))
+                .map(input => input.value).join(",");
+        }
+
+        function friendlyScheduleKind(kind) {
+            if (kind === "once") return "Just once";
+            if (kind === "daily") return "Every day";
+            if (kind === "weekly" || kind === "custom") return "Some days of the week";
+            return kind || "";
+        }
+
+        let browserTimezoneSynced = false;
+        async function syncBrowserTimezone() {
+            if (!currentUser || browserTimezoneSynced) return;
+            try {
+                const res = await apiFetch("/api/profile/timezone", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ timezone: browserTimezone() })
+                });
+                if (res.ok) browserTimezoneSynced = true;
+            } catch (err) { /* retry after the next sign-in */ }
+        }
+
         window.loadScheduling = async function() {
             if (!hasPerm("assign_tasks")) return;
-            const tzInput = document.getElementById("schedTimezone");
-            const wfTz = document.getElementById("workflowTimezone");
-            const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata";
-            if (tzInput && !tzInput.value) tzInput.value = localTz;
-            if (wfTz && !wfTz.value) wfTz.value = localTz;
+            syncScheduleDayPicker("schedKind", "schedDaysWrap");
+            syncScheduleDayPicker("workflowKind", "workflowDaysWrap");
             const today = new Date().toISOString().slice(0, 10);
             ["schedStartDate", "workflowStartDate"].forEach(id => {
                 const el = document.getElementById(id);
@@ -9784,7 +9879,7 @@ HTML_TEMPLATE = r"""
                 <div style="padding:10px 0;border-bottom:1px solid var(--border-color);display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap;">
                     <div>
                         <b>${escapeHtml(op.title)}</b>
-                        <div style="font-size:0.78em;color:var(--subtext);">${escapeHtml(op.schedule_kind)} · ${op.next_run_display ? "next " + escapeHtml(op.next_run_display) : "finished"} · ${escapeHtml(op.timezone)} · ${op.notification ? "notify" : "no notification"}</div>
+                        <div style="font-size:0.78em;color:var(--subtext);">${escapeHtml(friendlyScheduleKind(op.schedule_kind))} · ${op.next_run_display ? "next " + escapeHtml(op.next_run_display) : "finished"} · ${op.notification ? "notify" : "no notification"}</div>
                     </div>
                     <button type="button" onclick="deleteScheduledOperation(${op.id})" style="width:auto;padding:5px 10px;font-size:0.74em;background:rgba(220,38,38,0.12);color:#f87171;border:1px solid rgba(220,38,38,0.3);box-shadow:none;">Delete</button>
                 </div>`).join("");
@@ -9821,12 +9916,15 @@ HTML_TEMPLATE = r"""
                 schedule_kind: document.getElementById("schedKind").value,
                 start_date: document.getElementById("schedStartDate").value,
                 run_time: document.getElementById("schedRunTime").value,
-                timezone: document.getElementById("schedTimezone").value.trim(),
-                weekdays: document.getElementById("schedWeekdays").value.trim(),
+                timezone: browserTimezone(),
+                weekdays: selectedWeekdays("schedDays"),
                 duration_minutes: Number(document.getElementById("schedDuration").value || 15),
                 notification: document.getElementById("schedNotify").checked
             };
-            if (!body.title || !picked) { showToast("Add a title and choose an employee or team.", "error"); return; }
+            if (!body.title || !picked) { showToast("Add a job name and choose who should do it.", "error"); return; }
+            if (["custom", "weekly"].includes(body.schedule_kind) && !body.weekdays) {
+                showToast("Choose at least one day.", "error"); return;
+            }
             if (!appDateIsValid(body.start_date)) { showToast("Choose a valid start date between 2000 and 2100.", "error"); return; }
             try {
                 const res = await apiFetch("/api/scheduled-operations", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
@@ -9864,13 +9962,16 @@ HTML_TEMPLATE = r"""
                 assigned_to: document.getElementById("workflowAssignee").value,
                 start_date: document.getElementById("workflowStartDate").value,
                 run_time: document.getElementById("workflowRunTime").value,
-                timezone: document.getElementById("workflowTimezone").value.trim(),
+                timezone: browserTimezone(),
                 schedule_kind: document.getElementById("workflowKind").value,
-                weekdays: document.getElementById("workflowWeekdays").value.trim(),
+                weekdays: selectedWeekdays("workflowDays"),
                 steps
             };
             if (!body.name || !body.assigned_to || !steps.length || steps.some(s => !s.title)) {
-                showToast("Add a workflow name, employee and a title for every step.", "error"); return;
+                showToast("Add a routine name, choose who should do it, and give every step a title.", "error"); return;
+            }
+            if (["custom", "weekly"].includes(body.schedule_kind) && !body.weekdays) {
+                showToast("Choose at least one day.", "error"); return;
             }
             if (!appDateIsValid(body.start_date)) { showToast("Choose a valid start date between 2000 and 2100.", "error"); return; }
             try {
@@ -11889,6 +11990,29 @@ def logout_session():
     return response
 
 
+@app.route("/api/profile/timezone", methods=["POST"])
+@require_auth
+def update_profile_timezone():
+    """Remember the browser timezone so this employee's schedules follow their computer."""
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    timezone_name = clean_text(get_body().get("timezone"), 60)
+    try:
+        _schedule_timezone(timezone_name)
+    except ValueError:
+        return jsonify({"error": "Unknown timezone."}), 400
+    company_id = str(user["company_id"])
+    with get_db() as conn:
+        old = conn.execute("SELECT timezone FROM users WHERE email = ? AND company_id = ?",
+                           (user["email"], company_id)).fetchone()
+        if old and (old["timezone"] or "") != timezone_name:
+            conn.execute("UPDATE users SET timezone = ? WHERE email = ? AND company_id = ?",
+                         (timezone_name, user["email"], company_id))
+            _refresh_user_schedule_timezones(conn, user["email"], company_id, timezone_name)
+    return jsonify({"success": True, "timezone": timezone_name})
+
+
 @app.route("/api/profile/avatar", methods=["POST", "DELETE"])
 @require_auth
 def profile_avatar():
@@ -13835,11 +13959,18 @@ def scheduled_operations():
                 return jsonify({"error": "That team has no approved members."}), 400
             assigned_to = ""
         elif assigned_to:
-            if not conn.execute(
-                "SELECT 1 FROM users WHERE email = ? AND company_id = ? AND status = 'Approved'",
+            assignee = conn.execute(
+                "SELECT timezone FROM users WHERE email = ? AND company_id = ? AND status = 'Approved'",
                 (assigned_to, company_id)
-            ).fetchone():
+            ).fetchone()
+            if not assignee:
                 return jsonify({"error": "Choose an approved employee."}), 400
+            if assignee["timezone"]:
+                try:
+                    _schedule_timezone(assignee["timezone"])
+                    timezone_name = assignee["timezone"]
+                except ValueError:
+                    pass
         else:
             return jsonify({"error": "Choose an employee or team."}), 400
         definition = {
@@ -13972,9 +14103,18 @@ def workflows_api():
     if kind in ("weekly", "custom") and not weekdays:
         return jsonify({"error": "Choose at least one weekday."}), 400
     with get_db() as conn:
-        if not conn.execute("SELECT 1 FROM users WHERE email = ? AND company_id = ? AND status = 'Approved'",
-                            (assigned_to, company_id)).fetchone():
+        assignee = conn.execute(
+            "SELECT timezone FROM users WHERE email = ? AND company_id = ? AND status = 'Approved'",
+            (assigned_to, company_id)
+        ).fetchone()
+        if not assignee:
             return jsonify({"error": "Choose an approved employee."}), 400
+        if assignee["timezone"]:
+            try:
+                _schedule_timezone(assignee["timezone"])
+                timezone_name = assignee["timezone"]
+            except ValueError:
+                pass
         clean_steps = []
         for index, raw in enumerate(steps, 1):
             if not isinstance(raw, dict):
