@@ -100,7 +100,7 @@ PayU configuration (set in Railway, never in source):
 | `PAYU_MERCHANT_KEY` | Merchant Key from the PayU dashboard (test and live differ) |
 | `PAYU_MERCHANT_SALT` | Merchant Salt. **Secret** - treat it like a password |
 | `PAYU_ENV` | `test` (default, uses `test.payu.in`) or `live` (uses `secure.payu.in`); `PAYU_MODE` works as an alias |
-| `PUBLIC_BASE_URL` | Public HTTPS origin, e.g. `https://taskoworkspace.up.railway.app` |
+| `BASE_URL` | Canonical public HTTPS origin: `https://taskoworkspace.com` (legacy `PUBLIC_BASE_URL` alias is supported) |
 | `FLOW_PAYMENT_PROVIDER` | `payu` (default); set `none` to disable Flow purchases |
 | `PAYU_BASE_URL` | Optional override of the gateway origin (local testing/tunnel) |
 
@@ -111,7 +111,7 @@ Setup checklist:
 2. Add the variables above to Railway (and locally to `.env`).
 3. Optional but recommended: in the PayU dashboard create a webhook pointing at
    `https://<your-domain>/api/payu/webhook`. The per-transaction success/failure URLs are
-   generated automatically from `PUBLIC_BASE_URL`; the webhook is a second, independent
+   generated automatically from `BASE_URL`; the webhook is a second, independent
    confirmation path.
 4. Use PayU's sandbox test payment details to run one end-to-end purchase, then flip
    `PAYU_ENV=live` (and the live key/salt) when your account is approved.

@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "identifier": "com.taskoworkspace.desktop",
   "build": {
-    "frontendDist": "https://taskoworkspace.up.railway.app/app",
-    "devUrl": "https://taskoworkspace.up.railway.app/app"
+    "frontendDist": "https://taskoworkspace.com/app",
+    "devUrl": "https://taskoworkspace.com/app"
   },
   "app": {
     "withGlobalTauri": true,

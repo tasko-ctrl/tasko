@@ -54,9 +54,10 @@ app = Flask(__name__, template_folder=TEMPLATES_DIR)
 # A 6 MB image therefore needs an 8.5 MB request, so the request cap is 12 MB.
 app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
 
-# Railway (and most hosts) put a proxy in front of the app. ProxyFix makes request.remote_addr
-# show the REAL visitor IP, which the rate limiter below needs.
-app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+# Railway puts one reverse proxy in front of the app. ProxyFix makes request.remote_addr
+# show the REAL visitor IP, keeps request.host/scheme/port correct, and prevents https
+# schemes from degrading to http behind the proxy.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1)
 
 
 # ---------------------------------------------------------------------------
@@ -328,8 +329,15 @@ PAYU_BASE_URLS = {"test": "https://test.payu.in", "live": "https://secure.payu.i
 # Optional override (e.g. a local faked gateway). Must include the scheme.
 PAYU_BASE_URL = (os.environ.get("PAYU_BASE_URL") or "").strip().rstrip("/")
 
-# Public origin used for PayU's success/failure URLs. On Railway, RAILWAY_PUBLIC_DOMAIN
-# is filled in automatically; PUBLIC_BASE_URL overrides it (custom domain, local tunnel).
+# Public origin used for PayU's success/failure URLs and absolute SEO links.
+# BASE_URL is preferred; PUBLIC_BASE_URL is kept as a backwards-compatible alias.
+CANONICAL_BASE_URL = "https://taskoworkspace.com"
+LEGACY_PUBLIC_ORIGINS = {
+    "https://taskoworkspace.up.railway.app",
+    "http://taskoworkspace.up.railway.app",
+    "https://www.taskoworkspace.com",
+    "http://www.taskoworkspace.com",
+}
 def normalize_public_base_url(value):
     """Reduce a pasted URL to scheme://host[:port].
 
@@ -351,13 +359,17 @@ def normalize_public_base_url(value):
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
-PUBLIC_BASE_URL = normalize_public_base_url(os.environ.get("PUBLIC_BASE_URL"))
+PUBLIC_BASE_URL = (
+    normalize_public_base_url(os.environ.get("BASE_URL"))
+    or normalize_public_base_url(os.environ.get("PUBLIC_BASE_URL"))
+    or normalize_public_base_url(os.environ.get("RAILWAY_PUBLIC_DOMAIN"))
+)
+if PUBLIC_BASE_URL in LEGACY_PUBLIC_ORIGINS:
+    # Existing Railway variables/domains must not leak into PayU callback URLs.
+    PUBLIC_BASE_URL = CANONICAL_BASE_URL
 if not PUBLIC_BASE_URL:
-    _railway_domain = normalize_public_base_url(os.environ.get("RAILWAY_PUBLIC_DOMAIN"))
-    if _railway_domain:
-        PUBLIC_BASE_URL = _railway_domain
-if PUBLIC_BASE_URL:
-    app.logger.info("PayU callback origin: %s", PUBLIC_BASE_URL)
+    PUBLIC_BASE_URL = CANONICAL_BASE_URL
+app.logger.info("PayU callback origin: %s", PUBLIC_BASE_URL)
 
 GOOGLE_SITE_VERIFICATION = (os.environ.get("GOOGLE_SITE_VERIFICATION") or "").strip()
 BING_SITE_VERIFICATION = (os.environ.get("BING_SITE_VERIFICATION") or "").strip()
@@ -2658,6 +2670,22 @@ def add_security_headers(response):
         response.headers["Cache-Control"] = "private, no-cache"
         response.headers["Vary"] = "Authorization, Cookie"
     return response
+
+
+@app.before_request
+def redirect_www_to_canonical():
+    """Permanently send www traffic to the apex domain, preserving the request target."""
+    host = request.host.partition(":")[0].lower()
+    if not host.startswith("www."):
+        return None
+    raw_uri = request.environ.get("RAW_URI") or request.environ.get("REQUEST_URI")
+    if raw_uri and raw_uri.startswith("/"):
+        suffix = raw_uri
+    else:
+        suffix = request.path
+        if request.query_string:
+            suffix += "?" + request.query_string.decode("latin-1")
+    return redirect(f"{CANONICAL_BASE_URL}{suffix}", code=301)
 
 
 @app.before_request

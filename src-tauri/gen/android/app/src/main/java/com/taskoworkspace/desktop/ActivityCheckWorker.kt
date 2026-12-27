@@ -35,7 +35,7 @@ class ActivityCheckWorker(
     params: WorkerParameters
 ) : Worker(appContext, params) {
     companion object {
-        const val BASE_URL = "https://taskoworkspace.up.railway.app"
+        const val BASE_URL = "https://taskoworkspace.com"
         const val CHANNEL_ID = "tasko_activity"
         const val WORK_NAME = "tasko-activity-check"
         private const val PREFS = "tasko_background"

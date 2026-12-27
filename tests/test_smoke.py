@@ -432,14 +432,39 @@ def test_payu_config_rejects_malformed_or_swapped_credentials(monkeypatch):
 
 def test_public_base_url_normalization():
     for raw in (
-        "https:https://taskoworkspace.up.railway.app/app",
-        "https://taskoworkspace.up.railway.app/app",
-        "taskoworkspace.up.railway.app/app",
-        "https://taskoworkspace.up.railway.app/",
+        "https:https://taskoworkspace.com/app",
+        "https://taskoworkspace.com/app",
+        "taskoworkspace.com/app",
+        "https://taskoworkspace.com/",
     ):
-        assert Tasko.normalize_public_base_url(raw) == "https://taskoworkspace.up.railway.app"
+        assert Tasko.normalize_public_base_url(raw) == "https://taskoworkspace.com"
     assert Tasko.normalize_public_base_url("http://127.0.0.1:5099/app") == "http://127.0.0.1:5099"
     assert Tasko.normalize_public_base_url("") == ""
+
+
+def test_www_redirects_to_apex_and_preserves_path_and_query(client):
+    response = client.get("/pricing?plan=flow&coupon=NEW%20YEAR&x=1",
+                          base_url="https://www.taskoworkspace.com")
+    assert response.status_code == 301
+    assert response.headers["Location"] == (
+        "https://taskoworkspace.com/pricing?plan=flow&coupon=NEW%20YEAR&x=1")
+
+    # POST traffic is redirected permanently too, with the query string intact.
+    posted = client.post("/api/login?next=%2Fapp", base_url="https://www.taskoworkspace.com", json={})
+    assert posted.status_code == 301
+    assert posted.headers["Location"] == "https://taskoworkspace.com/api/login?next=%2Fapp"
+
+    # The canonical apex must not redirect, or it would loop.
+    apex = client.get("/demo?plan=flow", base_url="https://taskoworkspace.com")
+    assert apex.status_code == 200
+
+    # ProxyFix must honor Railway's forwarded host/scheme headers.
+    forwarded = client.get("/demo?from=www", base_url="https://taskoworkspace.com", headers={
+        "X-Forwarded-Host": "www.taskoworkspace.com",
+        "X-Forwarded-Proto": "https",
+    })
+    assert forwarded.status_code == 301
+    assert forwarded.headers["Location"] == "https://taskoworkspace.com/demo?from=www"
 
 
 def test_reconcile_flow_payment_activates_a_paid_checkout(client, monkeypatch):
