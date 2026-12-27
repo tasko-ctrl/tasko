@@ -232,6 +232,7 @@ FLOW_MAX_COMPANY_SIZE = 100000
 DEFAULT_SEAT_LIMIT = 10          # used only for old workspaces that never chose a size
 FLOW_PER_SEAT_PRICE = 149        # monthly price for one person's own Flow subscription
 FLOW_PLAN_DAYS = 30              # a confirmed Flow plan runs for 30 days
+FLOW_TRIAL_DAYS = 7              # one free trial per person / company, no auto-charge
 # Seasonal presentation only: the charged prices remain FLOW_PER_SEAT_PRICE and
 # FLOW_COMPANY_PRICES. The struck-through figures are a festive reference, not a
 # historical price, and are labelled that way in the UI.
@@ -725,6 +726,8 @@ def init_db():
                 seats INTEGER NOT NULL DEFAULT 0,
                 seat_limit INTEGER NOT NULL DEFAULT 0,
                 plan_expires_at INTEGER,
+                trial_used INTEGER NOT NULL DEFAULT 0,
+                is_trial INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS user_flow_plans (
@@ -732,6 +735,8 @@ def init_db():
                 email TEXT NOT NULL,
                 plan_tier TEXT NOT NULL DEFAULT 'free',
                 plan_expires_at INTEGER,
+                trial_used INTEGER NOT NULL DEFAULT 0,
+                is_trial INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (company_id, email)
             );
@@ -976,6 +981,10 @@ def init_db():
         # New Flow columns for databases created before seat limits and company size existed.
         for table, column, ddl in (
             ("workspace_plans", "seat_limit", "seat_limit INTEGER NOT NULL DEFAULT 0"),
+            ("workspace_plans", "trial_used", "trial_used INTEGER NOT NULL DEFAULT 0"),
+            ("workspace_plans", "is_trial", "is_trial INTEGER NOT NULL DEFAULT 0"),
+            ("user_flow_plans", "trial_used", "trial_used INTEGER NOT NULL DEFAULT 0"),
+            ("user_flow_plans", "is_trial", "is_trial INTEGER NOT NULL DEFAULT 0"),
             ("system_notifications", "company_id", "company_id TEXT NOT NULL DEFAULT ''"),
             ("system_notifications", "recipient_email", "recipient_email TEXT NOT NULL DEFAULT ''"),
             ("checkout_sessions", "seat_limit", "seat_limit INTEGER NOT NULL DEFAULT 0"),
@@ -1923,9 +1932,11 @@ def personal_flow_status(conn, company_id, email):
     """A single employee's own Flow subscription (used for 1-50 person workspaces)."""
     now_ts = int(time.time())
     if not email:
-        return {"active": False, "expired": False, "plan_expires_at": None}
+        return {"active": False, "expired": False, "plan_expires_at": None,
+                "is_trial": False, "trial_used": False}
     row = conn.execute(
-        "SELECT plan_tier, plan_expires_at FROM user_flow_plans WHERE company_id = ? AND email = ?",
+        "SELECT plan_tier, plan_expires_at, trial_used, is_trial "
+        "FROM user_flow_plans WHERE company_id = ? AND email = ?",
         (str(company_id), str(email))
     ).fetchone()
     expiry = int(row["plan_expires_at"] or 0) if row else 0
@@ -1934,6 +1945,8 @@ def personal_flow_status(conn, company_id, email):
         "active": bool(is_flow and expiry > now_ts),
         "expired": bool(is_flow and expiry and expiry <= now_ts),
         "plan_expires_at": expiry or None,
+        "is_trial": bool(is_flow and row["is_trial"]),
+        "trial_used": bool(row["trial_used"]) if row else False,
     }
 
 
@@ -1956,18 +1969,23 @@ def flow_plan_status(conn, company_id, email=None):
     if workspace_active:
         selected_expiry = workspace_expiry
         scope = "workspace" if plan.get("billing_mode") == "individual" else "company"
+        is_trial = bool(plan.get("is_trial"))
     elif personal["active"]:
         selected_expiry = int(personal["plan_expires_at"] or 0)
         scope = "person"
+        is_trial = personal["is_trial"]
     elif workspace_expired:
         selected_expiry = workspace_expiry
         scope = ""
+        is_trial = bool(plan.get("is_trial"))
     elif personal["expired"]:
         selected_expiry = int(personal["plan_expires_at"] or 0)
         scope = ""
+        is_trial = personal["is_trial"]
     else:
         selected_expiry = 0
         scope = ""
+        is_trial = False
     days_left = None
     expires_display = None
     if selected_expiry:
@@ -1977,6 +1995,19 @@ def flow_plan_status(conn, company_id, email=None):
     seat_limit = _effective_flow_seat_limit(plan)
     seats_used = workspace_seat_usage(conn, company_id)
     stored_headcount_tier = normalize_tier_label(plan.get("headcount_tier") or "")
+    company_band = 51 <= seats_used <= 100
+    is_ceo = False
+    if email:
+        who = conn.execute("SELECT role FROM users WHERE email = ? AND company_id = ?",
+                           (str(email), str(company_id))).fetchone()
+        is_ceo = bool(who and who["role"] == "CEO")
+    if company_band:
+        trial_used = bool(plan.get("trial_used"))
+        trial_available = bool(not active and not expired and is_ceo and not trial_used)
+    else:
+        trial_used = bool(personal["trial_used"])
+        trial_available = bool(seats_used <= 50 and not active and not expired
+                               and bool(email) and not trial_used)
     if personal["active"] and not workspace_active:
         billing_mode = "individual"
         headcount_tier = "1-50"
@@ -1994,6 +2025,10 @@ def flow_plan_status(conn, company_id, email=None):
         "stored_tier": stored_tier,
         "active": active,
         "expired": expired,
+        "is_trial": is_trial,
+        "trial_used": trial_used,
+        "trial_available": trial_available,
+        "trial_days": FLOW_TRIAL_DAYS,
         "scope": scope,
         "workspace_active": workspace_active,
         "personal_active": personal["active"],
@@ -2118,7 +2153,7 @@ def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, pr
             "INSERT INTO user_flow_plans (company_id, email, plan_tier, plan_expires_at, updated_at) "
             "VALUES (?, ?, 'flow', ?, ?) "
             "ON CONFLICT(company_id, email) DO UPDATE SET plan_tier = 'flow', "
-            "plan_expires_at = excluded.plan_expires_at, updated_at = excluded.updated_at",
+            "plan_expires_at = excluded.plan_expires_at, is_trial = 0, updated_at = excluded.updated_at",
             (company_id, payer_email, expires_at, now_ts)
         )
         conn.execute(
@@ -2149,7 +2184,8 @@ def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, pr
                           or DEFAULT_SEAT_LIMIT)
     conn.execute(
         "UPDATE workspace_plans SET plan_tier = 'flow', billing_mode = ?, headcount_tier = ?, "
-        "seats = ?, seat_limit = ?, plan_expires_at = ?, updated_at = ? WHERE company_id = ?",
+        "seats = ?, seat_limit = ?, plan_expires_at = ?, is_trial = 0, updated_at = ? "
+        "WHERE company_id = ?",
         (billing_mode, headcount_tier, int(seats), final_limit, expires_at, now_ts, company_id)
     )
     conn.execute(
@@ -2162,6 +2198,69 @@ def activate_flow_plan(conn, company_id, billing_mode, headcount_tier, seats, pr
         f"via {provider}{' ' + provider_ref if provider_ref else ''}"
     )
     return expires_at
+
+
+def claim_flow_trial(conn, user, billing_mode=None):
+    """Activate one free, non-renewing Flow trial for a person or a 51-100 company."""
+    company_id = str(user["company_id"])
+    seats_used = workspace_seat_usage(conn, company_id)
+    if seats_used > FLOW_SELF_SERVE_MAX_SEATS:
+        raise ValueError(FLOW_CONTACT_MESSAGE)
+    now_ts = int(time.time())
+    plan = ensure_workspace_plan(conn, company_id)
+    workspace_active = (plan.get("plan_tier") == "flow"
+                        and int(plan.get("plan_expires_at") or 0) > now_ts)
+    expires_at = now_ts + FLOW_TRIAL_DAYS * 86400
+
+    if seats_used <= 50:
+        if workspace_active:
+            raise ValueError("Flow is already active for this workspace.")
+        personal = personal_flow_status(conn, company_id, user["email"])
+        if personal["active"]:
+            raise ValueError("Your Flow plan is already active.")
+        if personal["trial_used"]:
+            raise ValueError("You have already used your free 7-day Flow trial.")
+        conn.execute(
+            "INSERT INTO user_flow_plans (company_id, email, plan_tier, plan_expires_at, "
+            "trial_used, is_trial, updated_at) VALUES (?, ?, 'flow', ?, 1, 1, ?) "
+            "ON CONFLICT(company_id, email) DO UPDATE SET plan_tier = 'flow', "
+            "plan_expires_at = excluded.plan_expires_at, trial_used = 1, is_trial = 1, "
+            "updated_at = excluded.updated_at",
+            (company_id, user["email"], expires_at, now_ts)
+        )
+        conn.execute(
+            "UPDATE plan_requests SET status = 'done' WHERE company_id = ? "
+            "AND employee_email = ? AND status IN ('pending', 'seen')",
+            (company_id, user["email"])
+        )
+        log_history(conn, company_id,
+                    f"7-day personal Flow trial started by {user['name']} (free, no auto-charge)")
+        return {"scope": "person", "expires_at": expires_at, "days": FLOW_TRIAL_DAYS}
+
+    if seats_used <= FLOW_SELF_SERVE_MAX_SEATS:
+        if user["role"] != "CEO":
+            raise PermissionError("Only the workspace CEO can start the company Flow trial.")
+        if workspace_active:
+            raise ValueError("Flow is already active for this workspace.")
+        if plan.get("trial_used"):
+            raise ValueError("This workspace has already used its free 7-day Flow trial.")
+        final_limit = min(FLOW_SELF_SERVE_MAX_SEATS,
+                          max(51, int(plan.get("seat_limit") or 0), seats_used))
+        conn.execute(
+            "UPDATE workspace_plans SET plan_tier = 'flow', billing_mode = 'company', "
+            "headcount_tier = '51-100', seats = ?, seat_limit = ?, plan_expires_at = ?, "
+            "trial_used = 1, is_trial = 1, updated_at = ? WHERE company_id = ?",
+            (seats_used, final_limit, expires_at, now_ts, company_id)
+        )
+        conn.execute(
+            "UPDATE plan_requests SET status = 'done' WHERE company_id = ? "
+            "AND status IN ('pending', 'seen')", (company_id,)
+        )
+        log_history(conn, company_id,
+                    f"7-day company Flow trial started by CEO {user['name']} (free, no auto-charge)")
+        return {"scope": "company", "expires_at": expires_at, "days": FLOW_TRIAL_DAYS}
+
+    raise ValueError(FLOW_CONTACT_MESSAGE)
 
 
 def get_workspace_teams(conn, company_id):
@@ -4717,12 +4816,17 @@ HTML_TEMPLATE = r"""
                 <div id="flowUpgradeCard" class="card hidden">
                     <h3 id="flowUpgradeTitle">Get Flow</h3>
                     <p id="flowUpgradeIntro" style="font-size:0.9em; color:var(--subtext); margin-bottom:0;">
+                        Try Flow free for 7 days (₹0, no card). Then continue for 30 days at the usual price or return to Free.
                         Up to 50 people: each person pays for their own Flow. 51-100 people: the CEO pays once for everyone.
                     </p>
                     <p class="xmas-note">✨ New Year 2027: struck-through prices are seasonal reference prices, not past charges. Flow is a 30-day plan; checkout uses the New Year price.</p>
                     <label style="font-size:0.85em; color:var(--subtext); margin-top:18px; display:block;">Choose a Flow plan</label>
                     <div id="flowHeadcountGrid" class="flow-headcount-grid"></div>
                     <div id="flowSummary" class="flow-summary"></div>
+                    <div id="flowTrialWrap" class="hidden" style="margin:14px 0;">
+                        <div id="flowTrialNote" class="flow-note" style="margin-bottom:8px;"></div>
+                        <button type="button" id="flowTrialBtn" onclick="startFlowTrial()" style="background:var(--input-bg); border:1px solid var(--border-color); color:var(--text-color); box-shadow:none; width:auto;">Start 7-day free trial — &#8377;0</button>
+                    </div>
                     <button type="button" id="flowCheckoutBtn" onclick="startFlowCheckout()">Upgrade to Flow</button>
                     <div class="flow-note hidden" id="flowContactBox"></div>
                     <div class="flow-note" id="flowPaymentEnvNote">
@@ -7340,21 +7444,31 @@ HTML_TEMPLATE = r"""
             }
             if (badge) {
                 badge.classList.toggle("active", active);
-                badge.textContent = active ? "Flow active" : (flow.expired ? "Flow expired" : "Free plan");
+                badge.textContent = active ? (flow.is_trial ? "Free trial" : "Flow active")
+                    : (flow.expired ? "Flow expired" : "Free plan");
             }
             if (line) {
                 if (active) {
-                    const modeText = flow.scope === "person"
-                        ? "personal Flow plan (&#8377;149/month for you)"
-                        : flow.billing_mode === "company"
-                            ? "51-100 company plan (&#8377;7,999/month)"
-                            : `per-user workspace plan (&#8377;149 x ${flow.seats} ${flow.seats === 1 ? "person" : "people"})`;
+                    const modeText = flow.is_trial
+                        ? (flow.scope === "company"
+                            ? `free ${flow.trial_days || 7}-day company trial`
+                            : `free ${flow.trial_days || 7}-day personal trial`)
+                        : flow.scope === "person"
+                            ? "personal Flow plan (&#8377;149/month for you)"
+                            : flow.billing_mode === "company"
+                                ? "51-100 company plan (&#8377;7,999/month)"
+                                : `per-user workspace plan (&#8377;149 x ${flow.seats} ${flow.seats === 1 ? "person" : "people"})`;
                     line.innerHTML = `Flow is active on the <b>${modeText}</b>` +
                         (flow.plan_expires_at_display
                             ? ` - renews or expires on <b>${escapeHtml(flow.plan_expires_at_display)}</b>.`
                             : ".");
+                    if (flow.is_trial) {
+                        line.innerHTML += ` After the trial you return to Free unless you choose a paid 30-day plan. No auto-charge.`;
+                    }
                 } else if (flow.expired) {
-                    line.innerHTML = `Your Flow plan expired on <b>${escapeHtml(flow.plan_expires_at_display || "an earlier date")}</b>. Renew below to unlock the tools again.`;
+                    line.innerHTML = flow.is_trial
+                        ? `Your free Flow trial ended on <b>${escapeHtml(flow.plan_expires_at_display || "an earlier date")}</b>. Continue for 30 days at the usual price, or stay on Free.`
+                        : `Your Flow plan expired on <b>${escapeHtml(flow.plan_expires_at_display || "an earlier date")}</b>. Renew below to unlock the tools again.`;
                 } else {
                     line.innerHTML = "You are on the <b>Free</b> plan. Tasks, AI proofs and approvals work normally; the three Flow tools are locked.";
                 }
@@ -7472,6 +7586,9 @@ HTML_TEMPLATE = r"""
             const checkoutBtn = document.getElementById("flowCheckoutBtn");
             const contactBox = document.getElementById("flowContactBox");
             const envNote = document.getElementById("flowPaymentEnvNote");
+            const trialWrap = document.getElementById("flowTrialWrap");
+            const trialBtn = document.getElementById("flowTrialBtn");
+            const trialNote = document.getElementById("flowTrialNote");
 
             if (contactSelected) {
                 grid.innerHTML = "";
@@ -7479,6 +7596,7 @@ HTML_TEMPLATE = r"""
                 if (summary) summary.classList.add("hidden");
                 if (checkoutBtn) checkoutBtn.classList.add("hidden");
                 if (envNote) envNote.classList.add("hidden");
+                if (trialWrap) trialWrap.classList.add("hidden");
                 if (contactBox) {
                     contactBox.classList.remove("hidden");
                     const email = escapeHtml(pricing.contactEmail);
@@ -7519,10 +7637,24 @@ HTML_TEMPLATE = r"""
             }
             if (checkoutBtn) {
                 checkoutBtn.textContent = flowBillingMode === "company"
-                    ? (isFlowActive() ? "Renew company Flow for 30 days" : "Get Flow for the whole company")
-                    : (isFlowActive() ? "Renew your Flow for 30 days" : "Get Flow for yourself");
+                    ? (flow.is_trial ? "Continue company Flow for 30 days" : (isFlowActive() ? "Renew company Flow for 30 days" : "Get Flow for the whole company"))
+                    : (flow.is_trial ? "Continue your Flow for 30 days" : (isFlowActive() ? "Renew your Flow for 30 days" : "Get Flow for yourself"));
                 // Never invite a payment that the server will refuse (missing PayU config).
                 checkoutBtn.disabled = flow.payment_ready === false;
+            }
+            const trialAvailable = !!flow.trial_available;
+            if (trialWrap) trialWrap.classList.toggle("hidden", !trialAvailable);
+            if (trialBtn) {
+                trialBtn.classList.toggle("hidden", !trialAvailable);
+                trialBtn.disabled = !trialAvailable;
+                trialBtn.textContent = flowBillingMode === "company"
+                    ? "Start 7-day free company trial — ₹0"
+                    : "Start my 7-day free trial — ₹0";
+            }
+            if (trialNote && trialAvailable) {
+                trialNote.textContent = flowBillingMode === "company"
+                    ? `Try Flow for your whole company free for ${flow.trial_days || 7} days. No card needed. After the trial, pay ₹7,999/month for 30 days or return to Free.`
+                    : `Try Flow for yourself free for ${flow.trial_days || 7} days. No card needed. After the trial, pay ₹149/month for 30 days or return to Free.`;
             }
             if (envNote) {
                 if (flow.payment_ready === false) {
@@ -7694,6 +7826,33 @@ HTML_TEMPLATE = r"""
                 }
             } catch (err) {
                 showToast("Could not reach the payment verifier. Try again in a moment.", "error");
+            } finally {
+                hideLoader();
+                if (btn) btn.disabled = false;
+            }
+        };
+
+        window.startFlowTrial = async function() {
+            const btn = document.getElementById("flowTrialBtn");
+            if (btn) btn.disabled = true;
+            showLoader("Activating your free Flow trial...");
+            try {
+                const res = await apiFetch("/api/flow/trial", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ billing_mode: flowBillingMode })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.success) {
+                    showToast(data.message || "Your free Flow trial is active.");
+                    lastDataSignature = "";
+                    await loadFlowStatus();
+                    loadDashboardData();
+                } else {
+                    showToast(data.error || "Could not start your free Flow trial.", "error");
+                }
+            } catch (err) {
+                showToast("Network error while starting your free trial.", "error");
             } finally {
                 hideLoader();
                 if (btn) btn.disabled = false;
@@ -10211,7 +10370,8 @@ LANDING_FAQ = [
     {
         "question": "Is Tasko free to use?",
         "answer": "Yes. You can create a free workspace. Optional Tasko Flow plans add more capacity and advanced "
-                  "features; current plans and prices are shown in the pricing section above.",
+                  "features. Flow also has a once-per-payer 7-day free trial for ₹0 with no card required; "
+                  "after the trial, continue for 30 days at the usual price or return to the free plan.",
     },
     {
         "question": "Does Tasko work on Windows, Android, iPhone and Mac?",
@@ -10675,6 +10835,8 @@ def terms_page():
                 "Flow is sold as a 30-day period and must be renewed manually. Tasko does not store card details "
                 "or charge you automatically. Prices are in Indian rupees (INR) and are shown on the Flow page "
                 "before you pay.",
+                "A new payer can activate one 7-day free Flow trial for &#8377;0. The trial needs no card or "
+                "payment method, does not auto-renew, and returns the workspace or person to Free after 7 days.",
                 "For workspaces with 1-50 people, Flow is a personal subscription: each person pays "
                 "&#8377;149 per month for their own Flow access. For workspaces with 51-100 people, "
                 "whole-company billing is &#8377;7,999 per month, paid once by the CEO, and Flow covers "
@@ -10692,6 +10854,7 @@ def terms_page():
                 "A renewal paid before the current period ends adds 30 days to the existing expiry date. When Flow "
                 "expires, the workspace returns to the free plan and Flow-only tools are locked; workspace data "
                 "is kept.",
+                "A paid plan bought during a free trial adds 30 days after the trial's end date.",
                 "For 1-50 person workspaces, each personal Flow subscription lasts 30 days and covers only "
                 "the person who bought it. For 51-100 person workspaces, the CEO's 30-day company plan "
                 "covers everyone in that workspace for its active period.",
@@ -10852,9 +11015,11 @@ def refund_page():
     return render_legal_document(
         "Refunds &amp; Cancellations",
         f"This policy covers the optional Tasko Flow plan, operated by {LEGAL_OPERATOR}, {LEGAL_LOCATION}. "
-        "Flow is a digital subscription that is activated immediately after PayU confirms your payment.",
+                "Flow is a digital subscription that is activated immediately after PayU confirms your payment.",
         [
             ("1. Before you pay", [
+                "A new payer can use one 7-day free Flow trial for &#8377;0 with no payment method. Because "
+                "the trial costs nothing and never auto-renews, there is no trial charge to cancel or refund.",
                 "The Flow page shows the exact monthly amount (in INR) before you are sent to PayU. "
                 "Flow does not renew automatically, so there is no recurring charge to cancel.",
                 "For a 1-50 person workspace, each person pays &#8377;149 for their own 30-day Flow "
@@ -14748,6 +14913,35 @@ def start_flow_checkout():
         return jsonify({"error": str(exc)}), 400
 
     return jsonify({"success": True, "checkout": checkout})
+
+
+@app.route("/api/flow/trial", methods=["POST"])
+@require_auth
+def start_flow_trial():
+    """Activate a once-only 7-day free Flow trial (no PayU charge, no auto-renewal)."""
+    user = request.current_user
+    if user["status"] != "Approved":
+        return jsonify({"error": "Account pending approval."}), 403
+    if is_rate_limited("flow_trial", user["email"], 5, 3600):
+        return jsonify({"error": "Please wait a moment before trying the trial again."}), 429
+    try:
+        with get_db() as conn:
+            conn.execute("PRAGMA busy_timeout = 8000")
+            conn.execute("BEGIN IMMEDIATE")
+            trial = claim_flow_trial(conn, user, get_body().get("billing_mode"))
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except sqlite3.OperationalError:
+        app.logger.exception("Flow trial could not get the database lock")
+        return jsonify({"error": "The workspace database is busy. Please try again in a few seconds.",
+                        "code": "db_busy"}), 503
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({
+        "success": True,
+        "trial": trial,
+        "message": f"Your free {FLOW_TRIAL_DAYS}-day Flow trial is active. No card was charged.",
+    })
 
 
 @app.route("/api/flow/checkout/<checkout_id>", methods=["GET"])

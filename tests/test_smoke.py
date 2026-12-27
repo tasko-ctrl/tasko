@@ -1744,6 +1744,78 @@ def test_each_person_pays_for_themselves_until_company_plan(client):
     assert client.get("/api/flow/status", headers=auth(employee2["token"])).get_json()["flow"]["active"] is True
 
 
+def test_personal_flow_trial_is_free_once_and_can_continue_paid(client):
+    ceo = signup(client, "Trial Boss", "trialboss@trial.test", company_name="Trial Co")
+    company_id = str(ceo["user"]["company_id"])
+    employee = signup(client, "Trial Worker", "trialworker@trial.test", role="Employee",
+                      company_id=company_id)
+    assert client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": "trialworker@trial.test", "stance": "Ops", "permissions": []}).status_code == 200
+
+    trial = client.post("/api/flow/trial", headers=auth(employee["token"]),
+                        json={"billing_mode": "individual"})
+    assert trial.status_code == 200, trial.get_json()
+    flow = client.get("/api/flow/status", headers=auth(employee["token"])).get_json()["flow"]
+    assert flow["active"] is True and flow["scope"] == "person"
+    assert flow["is_trial"] is True and flow["trial_days"] == 7
+    assert flow["trial_used"] is True and flow["trial_available"] is False
+    assert flow["days_left"] == 7
+    # The trial is personal: the CEO remains on Free.
+    assert client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]["active"] is False
+    assert client.post("/api/chat", headers=auth(employee["token"]), json={"text": "trial"}).status_code == 200
+    again = client.post("/api/flow/trial", headers=auth(employee["token"]), json={})
+    assert again.status_code == 400
+    assert "already" in again.get_json()["error"]
+
+    # After 7 days it falls back to Free unless the regular 30-day plan is bought.
+    with Tasko.get_db() as conn:
+        conn.execute("UPDATE user_flow_plans SET plan_expires_at = 1 WHERE company_id = ? AND email = ?",
+                     (company_id, "trialworker@trial.test"))
+    flow = client.get("/api/flow/status", headers=auth(employee["token"])).get_json()["flow"]
+    assert flow["active"] is False and flow["expired"] is True
+    assert flow["trial_available"] is False
+    paid = start_flow_checkout(client, employee["token"], "individual", "1-50")
+    assert paid.status_code == 200, paid.get_json()
+    checkout = paid.get_json()["checkout"]
+    assert checkout["amount_paise"] == 14900
+    assert deliver_payu(client, checkout).status_code == 200
+    flow = client.get("/api/flow/status", headers=auth(employee["token"])).get_json()["flow"]
+    assert flow["active"] is True and flow["scope"] == "person"
+    assert flow["is_trial"] is False
+
+
+def test_company_flow_trial_is_ceo_only_and_covers_everyone(client):
+    ceo, company_id = workspace_with_people(client, "Trial51", total=51)
+    assert client.post("/api/admin/update-company-size", headers=auth(ceo["token"]),
+                       json={"company_size": 60}).status_code == 200
+    employee = signup(client, "Trial Member", "trialmember@trial.test", role="Employee",
+                      company_id=company_id)
+    assert client.post("/api/admin/approve-user", headers=auth(ceo["token"]), json={
+        "email": "trialmember@trial.test", "stance": "Ops", "permissions": []}).status_code == 200
+
+    denied = client.post("/api/flow/trial", headers=auth(employee["token"]), json={})
+    assert denied.status_code == 403
+    started = client.post("/api/flow/trial", headers=auth(ceo["token"]), json={})
+    assert started.status_code == 200, started.get_json()
+    flow = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
+    assert flow["active"] is True and flow["is_trial"] is True
+    assert flow["scope"] == "company" and flow["trial_days"] == 7
+    assert client.get("/api/flow/status", headers=auth(employee["token"])).get_json()["flow"]["active"] is True
+    assert client.post("/api/flow/trial", headers=auth(ceo["token"]), json={}).status_code == 400
+
+    with Tasko.get_db() as conn:
+        conn.execute("UPDATE workspace_plans SET plan_expires_at = 1 WHERE company_id = ?",
+                     (company_id,))
+    assert client.get("/api/flow/status", headers=auth(employee["token"])).get_json()["flow"]["active"] is False
+    company = start_flow_checkout(client, ceo["token"], "company", "51-100")
+    assert company.status_code == 200, company.get_json()
+    assert company.get_json()["checkout"]["amount_paise"] == 799900
+    assert deliver_payu(client, company.get_json()["checkout"]).status_code == 200
+    flow = client.get("/api/flow/status", headers=auth(ceo["token"])).get_json()["flow"]
+    assert flow["active"] is True and flow["is_trial"] is False
+    assert client.get("/api/flow/status", headers=auth(employee["token"])).get_json()["flow"]["active"] is True
+
+
 def test_early_renewal_adds_thirty_days_to_the_existing_expiry(client):
     ceo = signup(client, "RenewBoss", "renewboss@flow.test", company_name="Renew Co")
     headers = auth(ceo["token"])

@@ -77,6 +77,11 @@ A workspace with more than 100 people is directed to contact support. New employ
 "This workspace is full... Ask your CEO to increase the people limit" once every seat is
 taken.
 
+A new payer can activate one 7-day free Flow trial for ₹0 with no card or PayU charge.
+In the 1-50 band each employee can claim their own trial; in the 51-100 band only the
+CEO can claim a trial for the whole company. The trial does not auto-renew: after 7
+days the workspace returns to Free, and the payer can choose a normal 30-day plan.
+
 A confirmed plan runs for 30 days. In the 51-100 person band, employees can still press
 **Ask CEO to enable company Flow**; the request appears on the CEO's Flow page and is
 closed automatically when the company plan is bought. In the 1-50 band, each employee
