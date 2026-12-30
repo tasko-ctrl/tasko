@@ -327,6 +327,7 @@ PAYU_BASE_URL = (os.environ.get("PAYU_BASE_URL") or "").strip().rstrip("/")
 # Public origin used for PayU's success/failure URLs and absolute SEO links.
 # BASE_URL is preferred; PUBLIC_BASE_URL is kept as a backwards-compatible alias.
 CANONICAL_BASE_URL = "https://taskoworkspace.com"
+LEGACY_REDIRECT_HOSTS = {"taskoworkspace.up.railway.app"}
 LEGACY_PUBLIC_ORIGINS = {
     "https://taskoworkspace.up.railway.app",
     "http://taskoworkspace.up.railway.app",
@@ -2799,9 +2800,9 @@ def add_security_headers(response):
 
 @app.before_request
 def redirect_www_to_canonical():
-    """Permanently send www traffic to the apex domain, preserving the request target."""
+    """Permanently send www / legacy Railway traffic to the apex, preserving the target."""
     host = request.host.partition(":")[0].lower()
-    if not host.startswith("www."):
+    if not (host.startswith("www.") or host in LEGACY_REDIRECT_HOSTS):
         return None
     raw_uri = request.environ.get("RAW_URI") or request.environ.get("REQUEST_URI")
     if raw_uri and raw_uri.startswith("/"):

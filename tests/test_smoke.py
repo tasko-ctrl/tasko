@@ -476,6 +476,15 @@ def test_www_redirects_to_apex_and_preserves_path_and_query(client):
     assert forwarded.status_code == 301
     assert forwarded.headers["Location"] == "https://taskoworkspace.com/demo?from=www"
 
+    # The old Railway host is also redirected, with path and query intact.
+    legacy = client.get("/app?from=old%20link", base_url="https://taskoworkspace.up.railway.app")
+    assert legacy.status_code == 301
+    assert legacy.headers["Location"] == "https://taskoworkspace.com/app?from=old%20link"
+    legacy_post = client.post("/api/login?next=%2Fapp", base_url="https://taskoworkspace.up.railway.app",
+                              json={})
+    assert legacy_post.status_code == 301
+    assert legacy_post.headers["Location"] == "https://taskoworkspace.com/api/login?next=%2Fapp"
+
 
 def test_reconcile_flow_payment_activates_a_paid_checkout(client, monkeypatch):
     ceo = signup(client, "Reconcile", "reconcile@flow.test", company_name="Reconcile Co")
