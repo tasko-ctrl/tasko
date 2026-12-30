@@ -735,6 +735,19 @@ def init_db():
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (company_id, email)
             );
+            CREATE TABLE IF NOT EXISTS feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id TEXT NOT NULL DEFAULT '',
+                user_email TEXT NOT NULL DEFAULT '',
+                user_name TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'General',
+                message TEXT NOT NULL,
+                page TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'new',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback (created_at);
+            CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback (status);
             CREATE TABLE IF NOT EXISTS teams (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 company_id TEXT NOT NULL,
@@ -2526,6 +2539,28 @@ def require_auth(f):
     return decorated
 
 
+def optional_current_user():
+    """Return the signed-in user when available, otherwise None. Used by public forms."""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+    else:
+        token = (request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=["HS256"], options={"require": ["exp"]})
+        if payload.get("type") != "session" or "provider" in payload:
+            return None
+        with get_db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ?", (payload.get("email"),)).fetchone()
+            if not row or int(row["token_version"] or 0) != int(payload.get("tv") or 0):
+                return None
+            return serialize_user(row)
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # PC-locked admin console (signed device cookie + ADMIN_DEVICE_SECRET)
 # ---------------------------------------------------------------------------
@@ -4113,87 +4148,23 @@ HTML_TEMPLATE = r"""
     <!-- Feedback Modal -->
     <div id="feedbackModal" onclick="if(event.target === this) toggleFeedbackModal()">
         <div class="card" style="width: 100%; max-width: 500px; margin: 0; max-height: 85vh; display: flex; flex-direction: column;">
-            <h3 style="margin-bottom: 6px;">Send Workspace Feedback</h3>
-            <p style="font-size: 0.85em; color: var(--subtext); margin-bottom: 16px;">Select your preferred email platform or service to open a pre-filled draft to <b>taskofeedback@gmail.com</b>.</p>
-            
-            <label style="font-size: 0.75em; color: var(--subtext); text-transform: uppercase;">Choose Email Platform / Client</label>
-            <select id="feedbackPlatformSelect" style="margin-bottom: 16px;">
-                <optgroup label="Personal Email">
-                    <option value="gmail">Gmail</option>
-                    <option value="outlook">Microsoft Outlook</option>
-                    <option value="icloud">Apple iCloud Mail</option>
-                    <option value="yahoo">Yahoo Mail</option>
-                    <option value="proton">Proton Mail</option>
-                    <option value="tuta">Tuta</option>
-                    <option value="aol">AOL Mail</option>
-                    <option value="gmx">GMX Mail</option>
-                    <option value="mailcom">Mail.com</option>
-                    <option value="yandex">Yandex Mail</option>
-                    <option value="zoho_personal">Zoho Mail (Personal)</option>
-                    <option value="rediffmail">Rediffmail</option>
-                </optgroup>
-                <optgroup label="Business Email Hosting">
-                    <option value="google_workspace">Google Workspace</option>
-                    <option value="m365">Microsoft 365</option>
-                    <option value="zoho_business">Zoho Mail (Business)</option>
-                    <option value="titan">Titan</option>
-                    <option value="neo">Neo</option>
-                    <option value="fastmail">Fastmail</option>
-                    <option value="rackspace">Rackspace Email</option>
-                    <option value="proton_biz">Proton for Business</option>
-                    <option value="namecheap">Namecheap Private Email</option>
-                    <option value="hostinger">Hostinger Business Email</option>
-                </optgroup>
-                <optgroup label="Email Marketing & Newsletters">
-                    <option value="mailchimp">Mailchimp</option>
-                    <option value="klaviyo">Klaviyo</option>
-                    <option value="brevo">Brevo</option>
-                    <option value="activecampaign">ActiveCampaign</option>
-                    <option value="constantcontact">Constant Contact</option>
-                    <option value="mailerlite">MailerLite</option>
-                    <option value="kit">Kit (formerly ConvertKit)</option>
-                    <option value="beehiiv">Beehiiv</option>
-                    <option value="substack">Substack</option>
-                    <option value="omnisend">Omnisend</option>
-                    <option value="getresponse">GetResponse</option>
-                    <option value="hubspot">HubSpot Email Marketing</option>
-                    <option value="moosend">Moosend</option>
-                    <option value="emailoctopus">EmailOctopus</option>
-                    <option value="campaignmonitor">Campaign Monitor</option>
-                    <option value="aweber">AWeber</option>
-                    <option value="drip">Drip</option>
-                </optgroup>
-                <optgroup label="Email Clients & Unified Inbox Apps">
-                    <option value="thunderbird">Mozilla Thunderbird</option>
-                    <option value="apple_mail">Apple Mail</option>
-                    <option value="spark">Spark</option>
-                    <option value="shortwave">Shortwave</option>
-                    <option value="superhuman">Superhuman</option>
-                    <option value="emclient">eM Client</option>
-                    <option value="mailbird">Mailbird</option>
-                    <option value="mailspring">Mailspring</option>
-                    <option value="canary">Canary Mail</option>
-                    <option value="bluemail">BlueMail</option>
-                    <option value="edison">Edison Mail</option>
-                </optgroup>
-                <optgroup label="Transactional Email APIs">
-                    <option value="ses">Amazon SES</option>
-                    <option value="sendgrid">SendGrid</option>
-                    <option value="postmark">Postmark</option>
-                    <option value="mailgun">Mailgun</option>
-                    <option value="resend">Resend</option>
-                    <option value="brevo_smtp">Brevo SMTP</option>
-                    <option value="mailjet">Mailjet</option>
-                    <option value="zeptomail">ZeptoMail</option>
-                </optgroup>
+            <h3 style="margin-bottom: 6px;">Share feedback with Tasko</h3>
+            <p style="font-size: 0.85em; color: var(--subtext); margin-bottom: 16px;">Send it straight from here — no email app needed. The Tasko team reads it in the admin inbox.</p>
+            <label style="font-size: 0.75em; color: var(--subtext); text-transform: uppercase;">Topic</label>
+            <select id="feedbackCategory" style="margin-bottom: 14px;">
+                <option value="General">General</option>
+                <option value="Bug report">Bug report</option>
+                <option value="Feature request">Feature request</option>
+                <option value="Billing">Billing</option>
+                <option value="Other">Other</option>
             </select>
-
+            <label style="font-size: 0.75em; color: var(--subtext); text-transform: uppercase;">Your email (optional, for follow-up)</label>
+            <input type="email" id="feedbackEmail" placeholder="name@example.com" maxlength="254" style="margin-bottom: 14px;">
             <label style="font-size: 0.75em; color: var(--subtext); text-transform: uppercase;">Your Feedback Message</label>
-            <textarea id="feedbackText" rows="4" placeholder="Describe your feedback, feature request, or bug report here..." style="margin-bottom: 20px; resize: none;"></textarea>
-
+            <textarea id="feedbackText" rows="5" maxlength="5000" placeholder="Describe your feedback, feature request, or bug report..." style="margin-bottom: 20px; resize: vertical;"></textarea>
             <div style="display: flex; gap: 10px;">
                 <button type="button" onclick="toggleFeedbackModal()" style="background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-color); box-shadow: none;">Cancel</button>
-                <button type="button" onclick="submitFeedbackDraft()">Open Draft in Selected Platform</button>
+                <button type="button" id="feedbackSubmitBtn" onclick="submitFeedback()">Send feedback</button>
             </div>
         </div>
     </div>
@@ -6533,47 +6504,56 @@ HTML_TEMPLATE = r"""
         });
 
         window.toggleFeedbackModal = function() {
-            document.getElementById("feedbackModal").classList.toggle("active");
+            const modal = document.getElementById("feedbackModal");
+            const opening = !modal.classList.contains("active");
+            modal.classList.toggle("active");
+            if (opening) {
+                const email = document.getElementById("feedbackEmail");
+                if (email && !email.value && currentUser && currentUser.email) email.value = currentUser.email;
+                setTimeout(() => {
+                    const box = document.getElementById("feedbackText");
+                    if (box) box.focus();
+                }, 120);
+            }
         };
 
-        window.submitFeedbackDraft = function() {
-            const platform = document.getElementById("feedbackPlatformSelect").value;
-            const feedback = document.getElementById("feedbackText").value.trim();
-            const subject = encodeURIComponent("Tasko Workspace Feedback");
-            const body = encodeURIComponent(feedback || "Hello Tasko Team,\n\nHere is my feedback regarding the workspace:");
-
-            let targetUrl = "";
-            switch (platform) {
-                case "gmail":
-                case "google_workspace":
-                    targetUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=taskofeedback@gmail.com&su=${subject}&body=${body}`;
-                    break;
-                case "outlook":
-                case "m365":
-                case "hotmail":
-                    targetUrl = `https://outlook.office.com/mail/deeplink/compose?to=taskofeedback@gmail.com&subject=${subject}&body=${body}`;
-                    break;
-                case "yahoo":
-                    targetUrl = `https://compose.mail.yahoo.com/?to=taskofeedback@gmail.com&subject=${subject}&body=${body}`;
-                    break;
-                case "aol":
-                    targetUrl = `https://mail.aol.com/webmail/compose?to=taskofeedback@gmail.com&subject=${subject}&body=${body}`;
-                    break;
-                case "zoho_personal":
-                case "zoho_business":
-                    targetUrl = `https://mail.zoho.com/zm/#compose?to=taskofeedback@gmail.com&subject=${subject}&body=${body}`;
-                    break;
-                case "fastmail":
-                    targetUrl = `https://app.fastmail.com/mail/compose?to=taskofeedback@gmail.com&subject=${subject}&body=${body}`;
-                    break;
-                default:
-                    targetUrl = `mailto:taskofeedback@gmail.com?subject=${subject}&body=${body}`;
-                    break;
+        let feedbackBusy = false;
+        window.submitFeedback = async function() {
+            if (feedbackBusy) return;
+            const box = document.getElementById("feedbackText");
+            const message = (box.value || "").trim();
+            if (message.length < 3) {
+                showToast("Please write a short feedback message.", "error");
+                return;
             }
-
-            toggleFeedbackModal();
-            window.open(targetUrl, "_blank");
-            showToast("Opening draft in your selected email platform!");
+            const btn = document.getElementById("feedbackSubmitBtn");
+            feedbackBusy = true;
+            if (btn) { btn.disabled = true; btn.textContent = "Sending..."; }
+            try {
+                const res = await apiFetch("/api/feedback", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        message: message,
+                        category: document.getElementById("feedbackCategory").value,
+                        email: (document.getElementById("feedbackEmail").value || "").trim(),
+                        page: window.location.pathname + window.location.hash
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.success) {
+                    box.value = "";
+                    toggleFeedbackModal();
+                    showToast(data.message || "Thanks — your feedback was sent to the Tasko team.");
+                } else {
+                    showToast(data.error || "Could not send feedback. Please try again.", "error");
+                }
+            } catch (err) {
+                showToast("Network error. Please try again.", "error");
+            } finally {
+                feedbackBusy = false;
+                if (btn) { btn.disabled = false; btn.textContent = "Send feedback"; }
+            }
         };
 
         window.toggleCommandPalette = function() {
@@ -10967,6 +10947,7 @@ def render_admin_page(title, content, script=""):
             </div>
             <div class="nav-links">
                 <a href="/admin/analytics" class="{'active' if title.startswith('Analytics') else ''}">Analytics</a>
+                <a href="/admin/feedback" class="{'active' if title.startswith('Feedback') else ''}">Feedback</a>
                 <a href="/admin/flow" class="{'active' if title.startswith('Grant Flow') else ''}">Grant Flow</a>
                 <a href="/admin/commands" class="{'active' if title.startswith('Universal') else ''}">Universal Commands</a>
                 <a href="/admin/backup">Download backup</a>
@@ -11242,6 +11223,83 @@ def admin_backup():
     if not path or not os.path.exists(path):
         abort(404)
     return send_file(path, as_attachment=True, download_name=os.path.basename(path))
+
+
+@app.route("/admin/feedback")
+@require_admin_device
+def admin_feedback():
+    """Read built-in user feedback inside the admin panel."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM feedback ORDER BY CASE status WHEN 'resolved' THEN 1 ELSE 0 END, id DESC "
+            "LIMIT 500"
+        ).fetchall()
+        total_count = conn.execute("SELECT COUNT(*) AS c FROM feedback").fetchone()["c"]
+        new_count = conn.execute("SELECT COUNT(*) AS c FROM feedback WHERE status != 'resolved'").fetchone()["c"]
+    entries = []
+    for row in rows:
+        resolved = (row["status"] or "new") == "resolved"
+        badge = ("Resolved" if resolved
+                 else "New")
+        badge_style = ("background:rgba(52,211,153,.14);color:#34d399;border:1px solid rgba(52,211,153,.35);"
+                       if resolved else
+                       "background:rgba(251,191,36,.14);color:#fbbf24;border:1px solid rgba(251,191,36,.35);")
+        who = row["user_name"] or ""
+        email = row["user_email"] or ""
+        if who and email:
+            who = f"{who} · {email}"
+        elif not who:
+            who = email or "Signed-out visitor"
+        extra = []
+        if row["company_id"]:
+            extra.append("Workspace: " + html_lib.escape(str(row["company_id"])))
+        if row["page"]:
+            extra.append("Page: " + html_lib.escape(str(row["page"])))
+        message = html_lib.escape(str(row["message"] or "")).replace("\n", "<br>")
+        next_status = "new" if resolved else "resolved"
+        action = f"""
+            <form method="post" action="/admin/feedback/{int(row['id'])}/status" style="margin:0;">
+                <input type="hidden" name="status" value="{next_status}">
+                <button type="submit" style="width:auto;background:var(--input-bg);color:var(--text);border:1px solid var(--border);box-shadow:none;padding:6px 11px;font-size:.78rem;">
+                    {'Reopen' if resolved else 'Mark resolved'}
+                </button>
+            </form>"""
+        entries.append(f"""
+        <div class="panel" style="margin-bottom:14px;">
+            <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap;">
+                <div>
+                    <span style="font-weight:700;color:#fff;">#{int(row['id'])} · {html_lib.escape(str(row['category'] or 'General'))}</span>
+                    <span style="display:inline-block;margin-left:8px;padding:2px 8px;border-radius:999px;font-size:.7rem;font-weight:700;{badge_style}">{badge}</span>
+                </div>
+                <div style="color:var(--sub);font-size:.78rem;">{html_lib.escape(format_admin_time(row['created_at']))}</div>
+            </div>
+            <div style="margin-top:6px;color:var(--sub);font-size:.8rem;">{html_lib.escape(who)}</div>
+            {('<div style="margin-top:3px;color:var(--sub);font-size:.78rem;">' + ' · '.join(extra) + '</div>') if extra else ''}
+            <div style="margin:14px 0 16px;line-height:1.6;color:#d9dee7;white-space:normal;">{message}</div>
+            {action}
+        </div>""")
+    entries_html = "".join(entries) or '<div class="panel"><div class="empty">No feedback yet. Feedback sent from the app will appear here.</div></div>'
+    content = f"""
+    <h1>Feedback</h1>
+    <p class="sub">Feedback sent from the Tasko app is stored here. It does not depend on email apps or external delivery services.</p>
+    <div class="grid">
+        <div class="stat"><div class="label">All feedback</div><div class="value">{total_count}</div><div class="note">Stored in this Tasko database</div></div>
+        <div class="stat"><div class="label">Open feedback</div><div class="value">{new_count}</div><div class="note">Not yet marked resolved</div></div>
+    </div>
+    {entries_html}
+    """
+    return render_admin_page("Feedback", content)
+
+
+@app.route("/admin/feedback/<int:feedback_id>/status", methods=["POST"])
+@require_admin_device
+def admin_feedback_status(feedback_id):
+    status = (request.form.get("status") or "").strip()
+    if status not in ("new", "resolved"):
+        abort(400)
+    with get_db() as conn:
+        conn.execute("UPDATE feedback SET status = ? WHERE id = ?", (status, feedback_id))
+    return redirect(url_for("admin_feedback"))
 
 
 @app.route("/admin/flow", methods=["GET", "POST"])
@@ -12259,6 +12317,45 @@ def update_profile_timezone():
                          (timezone_name, user["email"], company_id))
             _refresh_user_schedule_timezones(conn, user["email"], company_id, timezone_name)
     return jsonify({"success": True, "timezone": timezone_name})
+
+
+FEEDBACK_CATEGORIES = ("General", "Bug report", "Feature request", "Billing", "Other")
+
+
+@app.route("/api/feedback", methods=["POST"])
+def submit_feedback():
+    """Store built-in feedback. No email app or external delivery service is needed."""
+    rate_key = request.remote_addr or "unknown"
+    if is_rate_limited("feedback", rate_key, 20, 3600):
+        return jsonify({"error": "You're sending feedback too quickly. Please try again later."}), 429
+    data = get_body()
+    message = clean_text(data.get("message"), 5000)
+    if len(message) < 3:
+        return jsonify({"error": "Please write a short feedback message."}), 400
+    category = clean_text(data.get("category"), 40)
+    if category not in FEEDBACK_CATEGORIES:
+        category = "General"
+    user = optional_current_user()
+    if user:
+        user_email = clean_text(user.get("email") or "", 254)
+        user_name = clean_text(user.get("name") or "", 80)
+        company_id = str(user.get("company_id") or "")
+    else:
+        user_email = clean_text(data.get("email"), 254)
+        user_name = clean_text(data.get("name"), 80)
+        company_id = ""
+    page = clean_text(data.get("page"), 300)
+    with get_db() as conn:
+        feedback_id = conn.execute(
+            "INSERT INTO feedback (company_id, user_email, user_name, category, message, page, status, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'new', ?)",
+            (company_id, user_email, user_name, category, message, page, int(time.time()))
+        ).lastrowid
+    return jsonify({
+        "success": True,
+        "id": feedback_id,
+        "message": "Thanks — your feedback was sent to the Tasko team.",
+    })
 
 
 @app.route("/api/profile/avatar", methods=["POST", "DELETE"])

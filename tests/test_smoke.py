@@ -2672,6 +2672,51 @@ def test_admin_rejects_a_forged_cookie(client):
     assert client.get("/admin/api/analytics").status_code == 404
 
 
+def test_builtin_feedback_is_stored_and_visible_to_admin(client):
+    assert client.get("/admin/feedback").status_code == 404
+    sent = client.post("/api/feedback", json={
+        "message": "Export is broken <script>alert(1)</script>",
+        "category": "Bug report",
+        "email": "visitor@example.com",
+        "page": "/pricing",
+    })
+    assert sent.status_code == 200, sent.get_json()
+    feedback_id = sent.get_json()["id"]
+    with Tasko.get_db() as conn:
+        row = conn.execute("SELECT * FROM feedback WHERE id = ?", (feedback_id,)).fetchone()
+    assert row["message"] == "Export is broken <script>alert(1)</script>"
+    assert row["category"] == "Bug report" and row["user_email"] == "visitor@example.com"
+    assert row["status"] == "new" and row["company_id"] == ""
+
+    unlock_admin(client)
+    page = client.get("/admin/feedback")
+    assert page.status_code == 200
+    body = page.get_data(as_text=True)
+    assert "Built-in" in body or "Feedback" in body
+    assert "visitor@example.com" in body
+    assert "Bug report" in body and "Mark resolved" in body
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
+    assert "<script>alert(1)</script>" not in body
+
+    resolved = client.post(f"/admin/feedback/{feedback_id}/status", data={"status": "resolved"})
+    assert resolved.status_code == 302
+    with Tasko.get_db() as conn:
+        assert conn.execute("SELECT status FROM feedback WHERE id = ?", (feedback_id,)).fetchone()[0] == "resolved"
+    assert "Reopen" in client.get("/admin/feedback").get_data(as_text=True)
+
+    ceo = signup(client, "Feedback CEO", "feedbackceo@feedback.test", company_name="Feedback Co")
+    logged = client.post("/api/feedback", headers=auth(ceo["token"]), json={
+        "message": "Signed-in feedback message", "category": "Feature request",
+    })
+    assert logged.status_code == 200
+    with Tasko.get_db() as conn:
+        row = conn.execute("SELECT * FROM feedback WHERE id = ?", (logged.get_json()["id"],)).fetchone()
+    assert row["user_email"] == "feedbackceo@feedback.test"
+    assert row["user_name"] == "Feedback CEO"
+    assert row["company_id"] == str(ceo["user"]["company_id"])
+    assert "Signed-in feedback message" in client.get("/admin/feedback").get_data(as_text=True)
+
+
 def test_admin_analytics_counts_roles_and_revenue(client):
     import time as _time
 
